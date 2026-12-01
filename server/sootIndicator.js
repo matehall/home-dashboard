@@ -12,6 +12,7 @@ const CFG = {
   start: 85, end: 75, maxValid: 130, minCycleMs: 3 * 60 * 1000, maxGapMs: 30 * 60 * 1000,
   minCyclesPerDay: 3, baseFromDay: 1, baseDays: 6, minBaseDays: 3, recentDays: 3, slopeDays: 14, minSlopeDays: 6,
   warnAt: 7, sweepAt: 10,
+  detectDrop: 6, detectPrior: 3, detectMinPrior: 2, // sotning upptäcks när dygnstoppen faller minst 6 K mot medianen av föregående 3 dygn
 };
 const DEFAULT_SWEPT_AT = process.env.SOOT_SWEPT_AT || '2026-10-25';
 const FILE = path.join(__dirname, 'data', 'soot.json');
@@ -91,26 +92,54 @@ function readSweptAt() {
   return DEFAULT_SWEPT_AT;
 }
 
+// Hittar första sotning efter sweptAt ur rådata: första kompletta dygn vars topp är minst detectDrop lägre än medianen av de
+// föregående detectPrior dygnen (minst detectMinPrior). Returnerar "YYYY-MM-DD" (det första låga dygnet) eller null.
+// Orsaken kan inte skiljas från en justering av brännaren (båda sänker röken); POST /api/soot/swept kan rätta datumet.
+function detectSweep(readings, sweptAt, now, cfg = CFG) {
+  const today = stockholmDate(now);
+  const days = dailyPeaks(cyclePeaks(readings, cfg), cfg).filter((d) => d.day > sweptAt && d.day < today);
+  for (let i = cfg.detectMinPrior; i < days.length; i += 1) {
+    const prior = days.slice(Math.max(0, i - cfg.detectPrior), i);
+    if (median(prior.map((d) => d.value)) - days[i].value >= cfg.detectDrop) return days[i].day;
+  }
+  return null;
+}
+
+function writeSwept(date, source) {
+  fs.mkdirSync(path.dirname(FILE), { recursive: true });
+  fs.writeFileSync(FILE, JSON.stringify({ sweptAt: date, source }));
+}
+
+function readSource() {
+  try { return JSON.parse(fs.readFileSync(FILE, 'utf8')).source || 'manual'; } catch { return 'default'; }
+}
+
 // Sparar sotdatumet (t.ex. efter nästa sotning). Datumet måste vara ett riktigt datum, inte i framtiden och efter 2024.
 function setSweptAt(date, now = Date.now()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T12:00:00Z`))) throw new Error('datum ska vara YYYY-MM-DD');
   if (date > stockholmDate(now)) throw new Error('datumet ligger i framtiden');
   if (date < '2024-01-01') throw new Error('datumet är för gammalt');
-  fs.mkdirSync(path.dirname(FILE), { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify({ sweptAt: date }));
+  writeSwept(date, 'manual');
   cache = null;
   return date;
 }
 
 let cache = null;
 async function getSoot(now = Date.now()) {
-  const sweptAt = readSweptAt();
+  let sweptAt = readSweptAt();
   if (cache && cache.sweptAt === sweptAt && now - cache.at < CACHE_MS) return cache.value;
   const db = require('./db'); // laddas här så att de rena funktionerna kan testas utan SQLite
   const rows = await db.getRawSeries(SENSOR, stockholmMidnight(sweptAt), now + 1);
-  const value = buildSoot(rows, sweptAt, now);
+  let source = readSource();
+  for (let found = detectSweep(rows, sweptAt, now); found; found = detectSweep(rows, sweptAt, now)) {
+    sweptAt = found; // en senare sotning kan upptäckas direkt i samma körning
+    source = 'auto';
+    writeSwept(sweptAt, source);
+    console.log(`[soot] sotning upptäckt ${sweptAt} (dygnstoppen föll)`);
+  }
+  const value = { ...buildSoot(rows, sweptAt, now), sweptSource: source };
   cache = { at: now, sweptAt, value };
   return value;
 }
 
-module.exports = { getSoot, setSweptAt, buildSoot, cyclePeaks, dailyPeaks, median, theilSen, CFG };
+module.exports = { getSoot, setSweptAt, detectSweep, buildSoot, cyclePeaks, dailyPeaks, median, theilSen, CFG };

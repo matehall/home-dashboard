@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { buildSoot, cyclePeaks, dailyPeaks, median, theilSen } = require('../sootIndicator');
+const { buildSoot, detectSweep, cyclePeaks, dailyPeaks, median, theilSen } = require('../sootIndicator');
 
 const MIN = 60000;
 const DAY = 86400000;
@@ -80,4 +80,19 @@ test('buildSoot: okänt när baslinjen saknas eller strax efter sotning, och dag
   const only = season({ days: 7 }); // dygn 1-7
   const r = buildSoot(only.filter((x) => x.ts < t0 + 8 * DAY), '2026-10-25', t0 + 7 * DAY + 20 * 60 * MIN);
   assert.strictEqual(r.status, 'unknown');
+});
+
+test('detectSweep: upptäcker ett fall på minst 6 K, ignorerar långsam stigning och ofullständigt dygn', () => {
+  // dygn 1-10 stiger 100 -> 104,5, dygn 11-14 på 92 (sotat dygn 11)
+  const r = [...season({ days: 10, base: 100, slope: 0.5 }), ...season({ days: 4, base: 92, slope: 0, startDay: 11 })];
+  assert.strictEqual(detectSweep(r, '2026-10-25', now(14)), '2026-11-05');
+  // utan fall: ingen sotning
+  assert.strictEqual(detectSweep(season({ days: 14, base: 100, slope: 0.5 }), '2026-10-25', now(15)), null);
+  // fallet ligger på dagens ofullständiga dygn: upptäcks inte än
+  assert.strictEqual(detectSweep(r, '2026-10-25', now(11)), null);
+  // fall för tidigt efter sotdatumet (färre än 2 föregående dygn): ignoreras
+  const early = [...season({ days: 1, base: 100 }), ...season({ days: 5, base: 90, slope: 0, startDay: 2 })];
+  assert.strictEqual(detectSweep(early, '2026-10-25', now(7)), null);
+  // fall redan före sotdatumet räknas inte
+  assert.strictEqual(detectSweep(r, '2026-11-05', now(14)), null);
 });
