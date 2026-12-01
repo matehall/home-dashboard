@@ -1,5 +1,8 @@
 // Elkostnad för elbil och hus per dag, månad och år.
-// Pris (inkl. moms): fast 65 öre/kWh t.o.m. 2026-11-30, därefter spotpris per kvart + 0,1 + 3,75 öre.
+// Pris (inkl. moms): fast 65 öre/kWh t.o.m. 2026-11-30, därefter (spotpris × 1,25 + påslag) per kvart.
+// Spotpriset i databasen är utan moms (elprisetjustnu.se), så moms läggs på här.
+// Påslag: 7,5 öre avtal − 3,75 öre rabatt (24 mån, t.o.m. 2028-11-30) + 0,1 öre elcertifikat, inkl. moms.
+// Månadsavgiften (49 kr, gratis första 3 mån) ingår inte.
 // Zen mäter hela huset inklusive laddaren, så huset räknas som hus_effekt − ev_effekt (minst 0).
 // Energi per kvart = medeleffekt (kW) × 0,25, samma metod som consumption.js.
 const { stockholmDate, addDays, stockholmMidnight } = require('./consumption');
@@ -7,7 +10,11 @@ const { stockholmDate, addDays, stockholmMidnight } = require('./consumption');
 const QUARTER_MS = 15 * 60 * 1000;
 const FIXED_UNTIL = '2026-12-01'; // första datum med rörligt pris (Stockholm-datum)
 const FIXED_ORE = 65;
-const ADDER_ORE = 0.1 + 3.75;
+const VAT = 1.25;
+const DISCOUNT_UNTIL = '2028-12-01'; // första datum utan rabatt (Stockholm-datum)
+const ELCERT_ORE = 0.1;
+const MARKUP_ORE = 7.5;
+const DISCOUNT_ORE = 3.75;
 const HOUSE_SENSOR = process.env.CONSUMPTION_SENSOR || 'hus_effekt';
 const EV_SENSOR = 'ev_effekt';
 const CACHE_MS = 60 * 1000;
@@ -16,7 +23,9 @@ const CACHE_MS = 60 * 1000;
 function priceOre(ts, spot) {
   if (stockholmDate(ts) < FIXED_UNTIL) return FIXED_ORE;
   const ore = spot.get(ts);
-  return ore === undefined || ore === null ? null : ore + ADDER_ORE;
+  if (ore === undefined || ore === null) return null;
+  const discount = stockholmDate(ts) < DISCOUNT_UNTIL ? DISCOUNT_ORE : 0;
+  return ore * VAT + MARKUP_ORE + ELCERT_ORE - discount;
 }
 
 // evRows/houseRows: [{ ts, value (kW) }] per kvart. spot: Map ts → öre/kWh.
@@ -108,4 +117,4 @@ async function getCost(now = Date.now()) {
   return value;
 }
 
-module.exports = { getCost, priceOre, buildQuarters, aggregate, buildReport, FIXED_ORE, ADDER_ORE, QUARTER_MS };
+module.exports = { getCost, priceOre, buildQuarters, aggregate, buildReport, FIXED_ORE, VAT, QUARTER_MS };
