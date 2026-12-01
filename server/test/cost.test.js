@@ -10,7 +10,7 @@ test('fast pris t.o.m. 2026-11-30, rörligt från 1/12 (Stockholm-datum)', () =>
   const firstVar = Date.UTC(2026, 10, 30, 23, 0);   // 00:00 lokal tid 1/12
   const spot = new Map([[firstVar, 100]]);
   assert.strictEqual(priceOre(lastFixed, spot), 65);
-  assert.ok(Math.abs(priceOre(firstVar, spot) - 103.85) < 1e-9);
+  assert.ok(Math.abs(priceOre(firstVar, spot) - 128.85) < 1e-9); // 100 × 1,25 + 3,85
   assert.strictEqual(priceOre(firstVar + Q, spot), null); // spotpris saknas
 });
 
@@ -48,4 +48,13 @@ test('ofullständigt flaggas när spotpris saknas efter 1/12', () => {
   const r = buildReport(buildQuarters([], [{ ts, value: 4 }], new Map()), ts + 3600000);
   assert.strictEqual(r.today.incomplete, true);
   assert.strictEqual(r.today.hus.kr, 0);
+});
+
+test('spotpris får moms, rabatten upphör 2028-12-01', () => {
+  const t1 = stockholmMidnight('2026-12-01');
+  assert.ok(Math.abs(priceOre(t1, new Map([[t1, 51.521]])) - 68.25125) < 1e-9);
+  const last = stockholmMidnight('2028-11-30');
+  const after = stockholmMidnight('2028-12-01');
+  assert.ok(Math.abs(priceOre(last, new Map([[last, 100]])) - 128.85) < 1e-9);
+  assert.ok(Math.abs(priceOre(after, new Map([[after, 100]])) - 132.6) < 1e-9);
 });
