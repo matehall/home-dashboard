@@ -346,3 +346,18 @@ body:has(.kitchen) { background-attachment: scroll; }
 .elpris-stats b.ex-min { color: #a78bfa; }
 .elpris-stats b.ex-max { color: var(--warn); }
 .clk-extreme { pointer-events: none; }
+
+/* Omstartslogg (kiosk-Pi) */
+.restart-log { padding: 14px 18px 28px; border-left: 4px solid var(--ok); }
+.restart-log.warn { border-left-color: var(--warn); }
+.restart-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; font-family: var(--mono); }
+.restart-summary b { font-size: 1.6rem; color: var(--ok); }
+.restart-log.warn .restart-summary b:first-child { color: var(--warn); }
+.restart-summary span { color: var(--label); font-size: .8rem; margin-right: 14px; }
+.restart-summary .meta { margin-left: auto; margin-right: 0; }
+.restart-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; font-size: .85rem; }
+.restart-list li { display: grid; grid-template-columns: 9.5em 16em 1fr; gap: 12px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--muted); }
+.restart-list li.boot { color: var(--text); }
+.restart-list time { font-family: var(--mono); color: var(--label); }
+.restart-list small { color: var(--muted); }
+@media (max-width: 720px) { .restart-list li { grid-template-columns: 1fr; gap: 2px; } }

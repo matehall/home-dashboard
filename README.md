@@ -97,8 +97,14 @@ Vite-dev-servern proxar `/api` och `/socket.io` till backend. Proxy-adressen är
 | `GET /api/sensors` | Alla kända sensorer och deras enheter |
 | `GET /api/latest`  | Senaste värdet per sensor |
 | `GET /api/history?sensor=&from=&to=&resolution=&aggregation=` | Historik. `from`/`to` är epoch-millisekunder. `resolution`: `raw`, `hour`, `day`, `week`, `month`, `year`. `aggregation`: `avg` (standard) eller `sum` (t.ex. regn). |
+| `GET /api/device-events` | Kiosk-Pi:ns omstarter och nätavbrott (senaste 30 dygnen) plus en sammanfattning. Visas på huvuddashboarden. |
+| `POST /api/device-events` | Tar emot en händelse `{device, kind, ts, prevEndTs?, wifiErrors?, durationS?, note?}`; `kind` är `boot`, `net-outage`, `browser-restart`, `wifi-reset` eller `net-reboot`. Samma `device`+`kind`+`ts` sparas en gång. |
 
 Socket.io: servern skickar `init` (senaste värden) vid anslutning och `update` för varje nytt mätvärde.
+
+## Kiosk-Pi: omstartslogg och nätvakt
+
+`scripts/kiosk/` körs på kiosk-Pi:n (inte på servern). `install.sh` lägger skripten i `~/bin/kiosk-events` och installerar cron: `boot-report.sh` rapporterar varje omstart (med när förra loggen slutade och antal Wi-Fi-fel i slutet), `netwatch.sh` kontrollerar nätet varje minut, rapporterar avbrott och startar om Chromium när nätet kommer tillbaka. `sh install.sh sudo` lägger till en sudo-regel så att Wi-Fi kan slås av/på efter 5 min och Pi:n startas om efter 15 min utan nät (högst en gång i timmen). Rapporter köas på disk och skickas när nätet är tillbaka.
 
 ## Importera historik från openHAB
 

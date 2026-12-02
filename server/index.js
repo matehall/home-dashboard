@@ -15,6 +15,7 @@ const { startElectricity, getLastElectricity } = require('./electricity');
 const { getConsumption } = require('./consumption');
 const { getCost } = require('./cost');
 const { getSoot, setSweptAt } = require('./sootIndicator');
+const { parseDeviceEvent, summarizeEvents } = require('./deviceEvents');
 const { startPriceControl, getControlStatus } = require('./priceControl');
 
 const app = express();
@@ -68,6 +69,22 @@ app.post('/api/soot/swept', express.json(), async (req, res, next) => {
     if (/datum/.test(err.message)) return res.status(400).json({ error: err.message });
     return next(err);
   }
+});
+
+// Kiosk-Pi:n rapporterar omstarter och nätavbrott hit, se scripts/kiosk/. Ingen inloggning, som övriga skrivande anrop: bara på hemmanätet.
+app.post('/api/device-events', express.json({ limit: '4kb' }), async (req, res, next) => {
+  try {
+    const event = parseDeviceEvent(req.body, Date.now());
+    if (event.error) return res.status(400).json({ error: event.error });
+    res.json({ stored: await db.insertDeviceEvent(event) });
+  } catch (err) { next(err); }
+});
+app.get('/api/device-events', async (_req, res, next) => {
+  try {
+    const now = Date.now();
+    const events = await db.getDeviceEvents(now - 30 * 86400000, 200);
+    res.json({ events: events.slice(0, 30), summary: summarizeEvents(events, now) });
+  } catch (err) { next(err); }
 });
 
 app.get('/api/tuya/devices/:id', async (req, res, next) => {
