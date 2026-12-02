@@ -58,6 +58,21 @@ async function main() {
   }
   await new Promise((res, rej) => insert.finalize((e) => (e ? rej(e) : res())));
   await run('COMMIT');
+  // Påhittade kiosk-händelser (omstarter och nätavbrott) för omstartsloggen.
+  await run(`CREATE TABLE IF NOT EXISTS device_events (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, kind TEXT NOT NULL, ts INTEGER NOT NULL,
+    prev_end_ts INTEGER, wifi_errors INTEGER, duration_s INTEGER, note TEXT, UNIQUE (device, kind, ts))`);
+  const nowMs = Date.now();
+  const H = 3600000;
+  const events = [
+    ['boot', nowMs - 2 * H, nowMs - 2 * H - 12 * 60000, 7, null, null],
+    ['net-outage', nowMs - 3 * H, null, null, 380, 'Wi-Fi tillbaka efter återställning'],
+    ['browser-restart', nowMs - 3 * H + 380000, null, null, null, 'laddade om sidan efter nätavbrott'],
+    ['boot', nowMs - 26 * H, nowMs - 26 * H - 20 * 60000, 13, null, null],
+  ];
+  for (const [kind, ts, prevEnd, wifi, dur, note] of events) {
+    await run('INSERT OR IGNORE INTO device_events (device, kind, ts, prev_end_ts, wifi_errors, duration_s, note) VALUES (?,?,?,?,?,?,?)',
+      ['kiosk', kind, ts, prevEnd, wifi, dur, note]);
+  }
   console.log(`seed klar: ${rows} rader, ${DAYS_BACK} dagar bakåt`);
 }
 

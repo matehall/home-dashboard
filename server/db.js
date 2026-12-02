@@ -20,6 +20,21 @@ db.serialize(() => {
     )
   `);
   db.run('CREATE INDEX IF NOT EXISTS idx_sensor_ts ON readings (sensor, ts)');
+  // Händelser från enheter utanför servern, t.ex. kiosk-Pi:ns omstarter. Samma (device, kind, ts) sparas bara en gång,
+  // så att kiosken kan skicka om köade rapporter utan dubbletter.
+  db.run(`
+    CREATE TABLE IF NOT EXISTS device_events (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      device      TEXT    NOT NULL,
+      kind        TEXT    NOT NULL,
+      ts          INTEGER NOT NULL,
+      prev_end_ts INTEGER,
+      wifi_errors INTEGER,
+      duration_s  INTEGER,
+      note        TEXT,
+      UNIQUE (device, kind, ts)
+    )
+  `);
   // Elpris per kvart (öre/kWh, rent spotpris). ts_start = kvartens början i epoch-ms.
   db.run(`
     CREATE TABLE IF NOT EXISTS prices (
@@ -50,6 +65,24 @@ function all(sql, params = []) {
 }
 
 module.exports = {
+  // Sparar en händelse; returnerar true om den var ny, false om den redan fanns.
+  async insertDeviceEvent(e) {
+    const r = await run(
+      `INSERT OR IGNORE INTO device_events (device, kind, ts, prev_end_ts, wifi_errors, duration_s, note)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [e.device, e.kind, e.ts, e.prevEndTs, e.wifiErrors, e.durationS, e.note],
+    );
+    return r.changes > 0;
+  },
+
+  getDeviceEvents(sinceTs, limit) {
+    return all(
+      `SELECT device, kind, ts, prev_end_ts AS prevEndTs, wifi_errors AS wifiErrors, duration_s AS durationS, note
+       FROM device_events WHERE ts >= ? ORDER BY ts DESC LIMIT ?`,
+      [sinceTs, limit],
+    );
+  },
+
   // Skriver bara rader som är nya eller har ändrat pris, för att skona SD-kortet.
   async upsertPrices(area, rows) {
     await run('BEGIN');

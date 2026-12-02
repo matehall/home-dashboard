@@ -958,6 +958,71 @@ function TempPanel({ latest }) {
   );
 }
 
+const EVENT_LABELS = {
+  boot: "Omstart",
+  "net-outage": "Nätavbrott",
+  "browser-restart": "Webbläsaren omstartad",
+  "wifi-reset": "Wi-Fi återställt",
+  "net-reboot": "Omstart efter nätavbrott",
+};
+const DEVICE_LABELS = { kiosk: "Kiosk-Pi" };
+
+function formatDuration(seconds) {
+  if (seconds < 90) return `${seconds} s`;
+  const min = Math.round(seconds / 60);
+  return min < 90 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+function eventDetail(e) {
+  const parts = [];
+  if (e.kind === "boot" && e.prevEndTs) {
+    parts.push(`förra loggraden ${new Date(e.prevEndTs).toLocaleTimeString("sv-SE", { hour: "2-digit", minute: "2-digit" })}, ${formatDuration(Math.max(0, Math.round((e.ts - e.prevEndTs) / 1000)))} före`);
+  }
+  if (e.durationS != null) parts.push(`varade ${formatDuration(e.durationS)}`);
+  if (e.wifiErrors) parts.push(`${e.wifiErrors} Wi-Fi-fel i slutet av loggen`);
+  if (e.note) parts.push(e.note);
+  return parts.join(" · ");
+}
+
+// Omstarter och nätavbrott som kiosk-Pi:n rapporterar (scripts/kiosk/). Grönt när inget hänt det senaste dygnet.
+function RestartLog() {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => fetch(`${API_BASE}/api/device-events`).then((r) => r.json()).then((d) => alive && setData(d)).catch(() => {});
+    load();
+    const timer = setInterval(load, 5 * 60 * 1000);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
+  if (!data) return null;
+  const { events, summary } = data;
+  const tone = summary.boots24h > 0 ? "warn" : "ok";
+  const when = (ts) => new Date(ts).toLocaleString("sv-SE", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return (
+    <section className="section">
+      <h2>Kiosk-Pi: omstarter</h2>
+      <div className={`card restart-log ${tone}`}>
+        <div className="restart-summary">
+          <b>{summary.boots24h}</b> <span>senaste dygnet</span>
+          <b>{summary.boots7d}</b> <span>senaste 7 dygnen</span>
+          <span className="meta">{summary.lastBootTs ? `senaste omstart ${when(summary.lastBootTs)}` : "ingen omstart registrerad"}</span>
+        </div>
+        {events.length > 0 && (
+          <ul className="restart-list">
+            {events.slice(0, 10).map((e) => (
+              <li key={`${e.device}-${e.kind}-${e.ts}`} className={e.kind === "boot" ? "boot" : ""}>
+                <time>{when(e.ts)}</time>
+                <span>{DEVICE_LABELS[e.device] ?? e.device}: {EVENT_LABELS[e.kind] ?? e.kind}</span>
+                <small>{eventDetail(e)}</small>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
 // Köksskärmen (?view=kitchen, 1280x800 utan scroll): spotpris, husets förbrukning, och en rad med husets dagskostnad, laddning och temperaturer.
 function KitchenView({ electricity, connected, ev, latest }) {
   // Ingen tangentbord eller mus i köket: ladda om sidan själv när anslutningen varit nere en stund eller nätet kommer tillbaka.
@@ -1227,6 +1292,8 @@ export default function App() {
         </section>
       ))}
       </div>
+
+      <RestartLog />
 
       <section className="section">
         <div className="chart-head">
