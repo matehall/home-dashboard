@@ -104,7 +104,7 @@ Socket.io: servern skickar `init` (senaste värden) vid anslutning och `update` 
 
 ## Kiosk-Pi: omstartslogg och nätvakt
 
-`scripts/kiosk/` körs på kiosk-Pi:n (inte på servern). `install.sh` lägger skripten i `~/bin/kiosk-events` och installerar cron: `boot-report.sh` rapporterar varje omstart (med när förra loggen slutade och antal Wi-Fi-fel i slutet), `netwatch.sh` kontrollerar nätet varje minut, rapporterar avbrott och startar om Chromium när nätet kommer tillbaka. `sh install.sh sudo` lägger till en sudo-regel så att Wi-Fi kan slås av/på efter 5 min och Pi:n startas om efter 15 min utan nät (högst en gång i timmen). Rapporter köas på disk och skickas när nätet är tillbaka.
+`scripts/kiosk/` körs på kiosk-Pi:n (inte på servern). `install.sh` lägger skripten i `~/bin/kiosk-events` och installerar cron: `boot-report.sh` rapporterar varje omstart (med när förra loggen slutade och antal Wi-Fi-fel i slutet), `netwatch.sh` kontrollerar nätet varje minut, rapporterar avbrott och startar om Chromium när nätet kommer tillbaka. Den tar också en miniatyr av skärmen (`grim`) och startar om Chromium om skärmen är enfärgad (en vit sida utan fel) i 3 kontroller i rad, högst en gång per 10 min; händelsen visas som "Webbläsaren omstartad" med noteringen "tom skärm". `sh install.sh sudo` lägger till en sudo-regel så att Wi-Fi kan slås av/på efter 5 min och Pi:n startas om efter 15 min utan nät (högst en gång i timmen). Rapporter köas på disk och skickas när nätet är tillbaka.
 
 ## Importera historik från openHAB
 
