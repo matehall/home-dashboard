@@ -2,6 +2,8 @@
 # Körs varje minut från cron. Mäter om kiosken når gatewayen och dashboarden, och läker det som går:
 #   - nätet tillbaka efter avbrott på minst 2 min: rapportera avbrottet och starta om webbläsaren (annars ligger
 #     Chromiums felsida med dinosaurien kvar tills någon rör skärmen)
+#   - tom skärm: nätet är uppe men skärmen är enfärgad (vit sida efter en ominladdning mitt i ett Wi-Fi-haveri) i minst
+#     3 kontroller i rad: starta om webbläsaren, högst en gång per 10 min
 #   - 5 min utan gateway: slå av och på Wi-Fi  (kräver sudo-regeln från install.sh, annars hoppas steget över)
 #   - 15 min utan gateway: starta om Pi:n, högst en gång i timmen (så att en strömlös router inte ger omstartsloop)
 HERE="$(dirname "$0")"
@@ -20,6 +22,22 @@ if [ -n "$gw" ] && ping -c 1 -W 3 "$gw" >/dev/null 2>&1; then
     fi
   fi
   sh "$HERE/report-event.sh" flush   # skicka det som köats under avbrottet
+
+  # Tom skärm: ta en miniatyr av skärmen (0,1x) och räkna unika färger. Dashboarden har tusentals, en enfärgad skärm
+  # högst ett par. Chromium kan stå kvar med en vit sida utan fel, och bara en omstart rättar det.
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+  colors=$(grim -s 0.1 -t ppm - 2>/dev/null | tail -c +15 | od -An -v -tx1 -w3 | sort -u | wc -l)
+  if [ "$colors" -gt 0 ] && [ "$colors" -le 8 ]; then
+    n=$(( $(cat "$STATE/blank-count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STATE/blank-count"
+    last=$(cat "$STATE/blank-restart-at" 2>/dev/null || echo 0)
+    if [ "$n" -ge 3 ] && [ $(( now - last )) -ge 600 ]; then
+      echo "$now" > "$STATE/blank-restart-at"; rm -f "$STATE/blank-count"
+      sh "$HERE/report-event.sh" browser-restart "tom skärm i $n kontroller, startade om webbläsaren"
+      pkill -x chromium
+    fi
+  else
+    rm -f "$STATE/blank-count"   # $colors = 0 betyder att grim inte kunde ta bilden: räkna inte det som tomt
+  fi
   exit 0
 fi
 
