@@ -238,6 +238,17 @@ button, select { font: inherit; letter-spacing: .06em; }
 
 .cost-total { grid-column: 1 / -1; }
 .cost-total .cost-charts { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.cost-toggle { display: flex; gap: 8px; margin: 6px 0 4px; }
+.cost-toggle button { display: inline-flex; align-items: center; justify-content: center; min-height: 0; font: inherit; font-family: var(--display); font-size: .72rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); background: transparent; border: 1px solid var(--line-strong); padding: 6px 16px; cursor: pointer; border-radius: 2px; -webkit-tap-highlight-color: transparent; }
+.cost-toggle button[aria-pressed="true"] { color: #fff; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.kitchen .cost-total { grid-column: auto; }
+.kitchen .cost-toggle button { cursor: pointer; min-height: 40px; min-width: 96px; font-size: .72rem; padding: 4px 12px; }
+.cost-total-compact { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+.cost-total-compact .cost-nums { gap: 14px; margin: 2px 0; }
+.cost-total-compact .elpris-now { font-size: 1.3rem; line-height: 1.1; white-space: nowrap; }
+.cost-total-chart { flex: 1 1 0; min-height: 60px; }
+.parts-dots { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: .62rem; color: var(--muted); }
+.parts-dots i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
 .parts-legend { list-style: none; margin: 0 0 6px; padding: 0; font-size: .78rem; }
 .parts-legend li { display: flex; align-items: center; gap: 8px; padding: 1px 0; }
 .parts-legend i { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; }

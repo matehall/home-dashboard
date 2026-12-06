@@ -6,7 +6,7 @@
 // Påslag: 7,5 öre avtal − 3,75 öre rabatt (24 mån, t.o.m. 2028-11-30) + 0,1 öre elcertifikat, inkl. moms.
 // Elnät (Umeå Energi Elnät, 20 A, novemberfakturan 2026): överföringsavgift 18,1 öre/kWh, energiskatt 36 öre/kWh med avdrag −9,6 öre/kWh
 // (alla ex. moms) och säkringsavgift 3 276 kr/år ex. moms. Elhandelns månadsavgift 49 kr inkl. moms (gratis dec–feb under nya avtalet).
-// Fasta avgifter fördelas lika över dygnets kvartar och läggs på huset (inte bilen), bara för kvartar med husdata.
+// Fasta avgifter (säkring, månadsavgift) fördelas lika över dygnets kvartar och läggs på huset (inte bilen), bara för kvartar med husdata.
 // Elnätets tariff och skattesatsen kan ändras vid årsskiftet: uppdatera konstanterna nedan då.
 // Zen mäter hela huset inklusive laddaren, så huset räknas som hus_effekt − ev_effekt (minst 0).
 // Energi per kvart = medeleffekt (kW) × 0,25, samma metod som consumption.js.
@@ -31,7 +31,8 @@ const FUSE_KR_YEAR = 3276 * VAT; // säkringsavgift, kr/år inkl. moms (fakturan
 const RETAIL_FEE_KR = 49; // elhandelns månadsavgift inkl. moms
 const RETAIL_FEE_FREE_FROM = '2026-12-01'; // nya avtalet: gratis första 3 månaderna
 const RETAIL_FEE_PAID_FROM = '2027-03-01';
-const PARTS = ['energi', 'paslag', 'overforing', 'skatt', 'fast'];
+// Elhandel: energi, paslag, manadsavgift. Elnät: overforing, skatt, sakring (energiskatten debiteras av nätbolaget).
+const PARTS = ['energi', 'paslag', 'manadsavgift', 'overforing', 'skatt', 'sakring'];
 const HOUSE_SENSOR = process.env.CONSUMPTION_SENSOR || 'hus_effekt';
 const EV_SENSOR = 'ev_effekt';
 const CACHE_MS = 60 * 1000;
@@ -75,21 +76,22 @@ function priceOre(ts, spot, monthAvg = monthlyAverages(spot)) {
 
 const daysInMonth = (date) => new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)), 0)).getUTCDate();
 
-// Fasta avgifter per dygn (kr inkl. moms): säkringsavgift plus elhandelns månadsavgift fördelad på månadens dagar.
+// Fasta avgifter per dygn (kr inkl. moms): säkringsavgift (elnät) och elhandelns månadsavgift fördelad på månadens dagar.
 function dailyFixedKr(date) {
   const feeFree = date >= RETAIL_FEE_FREE_FROM && date < RETAIL_FEE_PAID_FROM;
-  return FUSE_KR_YEAR / 365 + (feeFree ? 0 : RETAIL_FEE_KR / daysInMonth(date));
+  return { sakring: FUSE_KR_YEAR / 365, manadsavgift: feeFree ? 0 : RETAIL_FEE_KR / daysInMonth(date) };
 }
 
-// Fast kostnad (kr) för en kvart: dygnets belopp delat på dygnets kvartar (92 och 100 vid sommar-/vintertid).
+// Fasta kostnader (kr) för en kvart: dygnets belopp delat på dygnets kvartar (92 och 100 vid sommar-/vintertid).
 function quarterFixedKr(ts) {
   const date = stockholmDate(ts);
   const quarters = (stockholmMidnight(addDays(date, 1)) - stockholmMidnight(date)) / QUARTER_MS;
-  return dailyFixedKr(date) / quarters;
+  const d = dailyFixedKr(date);
+  return { sakring: d.sakring / quarters, manadsavgift: d.manadsavgift / quarters };
 }
 
 // evRows/houseRows: [{ ts, value (kW) }] per kvart. spot: Map ts → öre/kWh.
-// Returnerar kvartar { ts, bilKwh, husKwh, price: {energi, paslag}|null (öre/kWh), fastKr (kr, bara om husdata finns) }.
+// Returnerar kvartar { ts, bilKwh, husKwh, price: {energi, paslag}|null (öre/kWh), fastKr { sakring, manadsavgift } (kr, bara om husdata finns) }.
 // bilKwh/husKwh är null om mätvärde saknas.
 function buildQuarters(evRows, houseRows, spot) {
   const ev = new Map(evRows.map((r) => [r.ts, r.value]));
@@ -104,13 +106,13 @@ function buildQuarters(evRows, houseRows, spot) {
       bilKwh: e === undefined ? null : e * 0.25,
       husKwh: h === undefined ? null : Math.max(0, h - (e ?? 0)) * 0.25,
       price: priceParts(ts, spot, monthAvg),
-      fastKr: h === undefined ? 0 : quarterFixedKr(ts),
+      fastKr: h === undefined ? { sakring: 0, manadsavgift: 0 } : quarterFixedKr(ts),
     };
   });
 }
 
 // Summerar kvartar per nyckel. Ger { [key]: { bil: {kwh, kr, parts}|null, hus: {...}|null, incomplete } }.
-// parts = kr per kostnadsdel (energi, paslag, overforing, skatt, fast); kr är summan. Saknas spotpris för en kvart
+// parts = kr per kostnadsdel (energi, paslag, manadsavgift, overforing, skatt, sakring); kr är summan. Saknas spotpris för en kvart
 // utelämnas energi och påslag för den (och dagen flaggas incomplete), medan nät, skatt och fasta avgifter räknas.
 function aggregate(quarters, keyOf) {
   const out = new Map();
@@ -121,7 +123,8 @@ function aggregate(quarters, keyOf) {
       if (kwh === null) continue;
       const t = slot[kind] || (slot[kind] = { kwh: 0, kr: 0, parts: Object.fromEntries(PARTS.map((n) => [n, 0])) });
       t.kwh += kwh;
-      const add = { overforing: (kwh * TRANSFER_ORE) / 100, skatt: (kwh * TAX_ORE) / 100, fast: kind === 'hus' ? q.fastKr : 0 };
+      const fixed = kind === 'hus' ? q.fastKr : { sakring: 0, manadsavgift: 0 };
+      const add = { overforing: (kwh * TRANSFER_ORE) / 100, skatt: (kwh * TAX_ORE) / 100, sakring: fixed.sakring, manadsavgift: fixed.manadsavgift };
       if (q.price) { add.energi = (kwh * q.price.energi) / 100; add.paslag = (kwh * q.price.paslag) / 100; } else slot.incomplete = true;
       for (const [n, v] of Object.entries(add)) { t.parts[n] += v; t.kr += v; }
     }
