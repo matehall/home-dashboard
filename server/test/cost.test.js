@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { priceOre, buildQuarters, buildReport } = require('../cost');
+const { priceOre, priceParts, dailyFixedKr, buildQuarters, buildReport } = require('../cost');
 const { stockholmMidnight } = require('../consumption');
 
 const Q = 15 * 60 * 1000;
@@ -35,11 +35,13 @@ test('rapport: dagskostnad med gamla avtalets spotpris', () => {
   const spot = new Map(); // november är fakturerad (53,61 öre): (53,61 + 6,925 + 6) × 1,25 = 83,17 öre/kWh
   const r = buildReport(buildQuarters([], rows, spot), now);
   assert.strictEqual(r.today.hus.kwh, 4);
-  assert.strictEqual(r.today.hus.kr, 3.33);
+  // elhandel 3,33 + överföring 0,91 + skatt 1,32 + fasta avgifter 0,54 (säkring 11,22 kr + månadsavgift 49/30 kr per dygn, 4 av 96 kvartar)
+  assert.strictEqual(r.today.hus.kr, 6.09);
+  assert.deepStrictEqual(r.today.hus.parts, { energi: 2.68, paslag: 0.65, overforing: 0.91, skatt: 1.32, fast: 0.54 });
   assert.strictEqual(r.today.bil, null);
   assert.strictEqual(r.days.length, 30);
   assert.strictEqual(r.months.length, 12);
-  assert.strictEqual(r.month.hus.kr, 3.33);
+  assert.strictEqual(r.month.hus.kr, 6.09);
 });
 
 test('DST-dygn har 92 respektive 100 kvartar', () => {
@@ -51,7 +53,27 @@ test('ofullständigt flaggas när spotpris saknas efter 1/12', () => {
   const ts = stockholmMidnight('2026-12-02');
   const r = buildReport(buildQuarters([], [{ ts, value: 4 }], new Map()), ts + 3600000);
   assert.strictEqual(r.today.incomplete, true);
-  assert.strictEqual(r.today.hus.kr, 0);
+  // energi och påslag saknas, men nät (0,23), skatt (0,33) och fasta avgifter (säkring 11,22 kr / 96; månadsavgiften är gratis i december) räknas
+  assert.deepStrictEqual(r.today.hus.parts, { energi: 0, paslag: 0, overforing: 0.23, skatt: 0.33, fast: 0.12 });
+});
+
+test('elnätsfakturan för november 2026 (1 727 kWh) stämmer med nät, skatt och säkringsavgift inkl. moms: 1 297,00 kr', () => {
+  const start = stockholmMidnight('2026-11-01');
+  const kw = 1727 / (30 * 24);
+  const rows = Array.from({ length: 30 * 96 }, (_, i) => ({ ts: start + i * Q, value: kw }));
+  const r = buildReport(buildQuarters([], rows, new Map()), stockholmMidnight('2026-12-01') - 1);
+  const p = r.month.hus.parts;
+  const elnat = p.overforing + p.skatt + (p.fast - 49); // fast inkluderar elhandelns månadsavgift 49 kr i november
+  assert.ok(Math.abs(r.month.hus.kwh - 1727) < 0.01);
+  assert.ok(Math.abs(elnat - 1297) < 0.5, `elnät ${elnat}`); // fakturan avrundar skatten (621,58 mot 621,72)
+});
+
+test('månadsavgiften är gratis dec–feb och 49 kr/mån därefter', () => {
+  const fuse = dailyFixedKr('2026-12-15'); // bara säkringsavgift
+  assert.ok(Math.abs(fuse - 4095 / 365) < 1e-9);
+  assert.ok(Math.abs(dailyFixedKr('2027-03-10') - (4095 / 365 + 49 / 31)) < 1e-9);
+  assert.ok(Math.abs(dailyFixedKr('2026-11-10') - (4095 / 365 + 49 / 30)) < 1e-9);
+  assert.strictEqual(priceParts(stockholmMidnight('2026-12-02'), new Map()), null);
 });
 
 test('spotpris får moms, rabatten upphör 2028-12-01', () => {

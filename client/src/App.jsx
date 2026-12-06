@@ -7,7 +7,7 @@ import { io } from "socket.io-client";
 import { LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import { angleToIndex } from "./clockMath.js";
 import { markExtremes, findExtremes } from "./extremes.js";
-import { totalCost } from "./costTotal.js";
+import { totalCost, PART_META } from "./costTotal.js";
 
 const API_BASE = "";
 const SOCKET_URL = typeof window !== "undefined" ? window.location.origin : "http://192.168.1.8:3000";
@@ -658,6 +658,55 @@ function AvgBars({ months, color }) {
   );
 }
 
+// Kostnaden per dag som staplar med ett segment per kostnadsdel (energi, påslag, nät, skatt, fasta avgifter).
+function DayPartsBars({ dayParts }) {
+  const first = dayParts.findIndex((d) => d.parts);
+  const data = (first < 0 ? [] : dayParts.slice(first)).map((d) => ({
+    key: d.key, label: `${Number(d.key.slice(8))}/${Number(d.key.slice(5, 7))}`, total: d.total, ...(d.parts ?? {}),
+  }));
+  if (!data.length) return <span className="meta">Ingen data</span>;
+  return (
+    <ResponsiveContainer width="100%" height={130}>
+      <BarChart data={data} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
+        <XAxis dataKey="label" hide />
+        <YAxis hide domain={[0, "auto"]} />
+        <Tooltip
+          cursor={{ fill: "rgba(34, 211, 238, .08)" }}
+          content={({ active, payload }) => {
+            const d = active && payload?.[0]?.payload;
+            if (!d) return null;
+            return (
+              <div className="custom-tooltip">
+                <p>{d.label} · totalt {kr(d.total)}</p>
+                {PART_META.map((m) => <p key={m.key} style={{ color: m.color }}>{m.label}: {kr(d[m.key])}</p>)}
+              </div>
+            );
+          }}
+        />
+        {PART_META.map((m) => <Bar key={m.key} dataKey={m.key} stackId="kostnad" fill={m.color} isAnimationActive={false} />)}
+      </BarChart>
+    </ResponsiveContainer>
+  );
+}
+
+// Månadens kostnad som en stapel med segment per kostnadsdel, och en teckenförklaring med belopp och andel.
+function PartsBar({ parts }) {
+  const total = PART_META.reduce((sum, m) => sum + (parts?.[m.key] ?? 0), 0);
+  if (!parts || total <= 0) return <span className="meta">Ingen data</span>;
+  return (
+    <>
+      <div className="split-bar" role="img" aria-label="Månadens kostnad per del">
+        {PART_META.map((m) => parts[m.key] > 0 && <i key={m.key} style={{ width: `${(parts[m.key] / total) * 100}%`, background: m.color }} />)}
+      </div>
+      <ul className="parts-legend">
+        {PART_META.map((m) => (
+          <li key={m.key}><i style={{ background: m.color }} />{m.label}<b>{kr(parts[m.key])}</b><span>{Math.round((parts[m.key] / total) * 100)} %</span></li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 function TotalCostPanel({ cost }) {
   if (!cost) return <div className="card cost-panel"><span className="meta">Laddar kostnad…</span></div>;
   const t = totalCost(cost);
@@ -665,7 +714,7 @@ function TotalCostPanel({ cost }) {
   const pct = t.bilShare === null ? null : Math.round(t.bilShare * 100);
   return (
     <div className="card cost-panel cost-total" style={{ "--accent": color }}>
-      <span className="meta">Kostnad totalt, bil + hus{t.incomplete && " (spotpris saknas för vissa kvartar)"}</span>
+      <span className="meta">Kostnad totalt, bil + hus, inkl. moms, nät och skatt{t.incomplete && " (spotpris saknas för vissa kvartar)"}</span>
       <div className="cost-nums">
         <div><span className="meta">Idag</span><div className="elpris-now">{kr(t.today)}</div></div>
         <div><span className="meta">Månaden</span><div className="elpris-now">{kr(t.month)}</div></div>
@@ -678,19 +727,13 @@ function TotalCostPanel({ cost }) {
           <AvgBars months={t.months} color={color} />
         </div>
         <div className="cost-bars">
-          <h4 className="modal-h">Fördelning månaden</h4>
-          {pct === null ? <span className="meta">Ingen data</span> : (
-            <>
-              <div className="split-bar" role="img" aria-label={`Bil ${pct} procent, hus ${100 - pct} procent`}>
-                <i style={{ width: `${pct}%`, background: "var(--accent)" }} />
-                <i style={{ width: `${100 - pct}%`, background: "var(--ok)" }} />
-              </div>
-              <div className="clk-legend">
-                <span><i style={{ background: "var(--accent)" }} />Bil {pct} % · {kr(cost.month.bil?.kr ?? null)}</span>
-                <span><i style={{ background: "var(--ok)" }} />Hus {100 - pct} % · {kr(cost.month.hus?.kr ?? null)}</span>
-              </div>
-            </>
-          )}
+          <h4 className="modal-h">Per dag (30 d), per kostnadsdel</h4>
+          <DayPartsBars dayParts={t.dayParts} />
+        </div>
+        <div className="cost-bars">
+          <h4 className="modal-h">Månaden per kostnadsdel</h4>
+          <PartsBar parts={t.monthParts} />
+          {pct !== null && <span className="meta">Bil {pct} % · Hus {100 - pct} % av månadens kostnad</span>}
         </div>
       </div>
     </div>

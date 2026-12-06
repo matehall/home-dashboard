@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { totalCost } from "../src/costTotal.js";
+import { totalCost, partsOf, PART_META } from "../src/costTotal.js";
 
 const pt = (key, bil, hus) => ({ key, bil: bil === null ? null : { kwh: bil, kr: bil }, hus: hus === null ? null : { kwh: hus, kr: hus }, incomplete: false });
 
@@ -41,3 +41,20 @@ test("månad utan data ger null, inte 0", () => {
 });
 
 test("saknat svar ger null", () => assert.equal(totalCost(null), null));
+
+test("kostnadsdelar för bil och hus summeras per del", () => {
+  const withParts = (kind, v) => ({ kwh: 1, kr: 5 * v, parts: { energi: v, paslag: v, overforing: v, skatt: v, fast: kind === "hus" ? v : 0 } });
+  const p = partsOf({ key: "x", bil: withParts("bil", 1), hus: withParts("hus", 2) });
+  assert.deepEqual(p, { energi: 3, paslag: 3, overforing: 3, skatt: 3, fast: 2 });
+  assert.equal(partsOf({ key: "x", bil: null, hus: null }), null);
+  assert.deepEqual(PART_META.map((m) => m.key), ["energi", "paslag", "overforing", "skatt", "fast"]);
+});
+
+test("totalCost ger månadens delar och en delpost per dag", () => {
+  const withParts = (v) => ({ kwh: 1, kr: 5 * v, parts: { energi: v, paslag: v, overforing: v, skatt: v, fast: v } });
+  const c = { ...cost, month: { key: "2026-12", bil: null, hus: withParts(2), incomplete: false }, days: [{ key: "2026-12-05", bil: null, hus: withParts(1), incomplete: false }] };
+  const t = totalCost(c);
+  assert.equal(t.monthParts.energi, 2);
+  assert.equal(t.dayParts[0].parts.fast, 1);
+  assert.equal(t.dayParts[0].total, 5);
+});
