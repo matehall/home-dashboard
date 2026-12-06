@@ -1,5 +1,7 @@
 // Elkostnad för elbil och hus per dag, månad och år.
-// Pris (inkl. moms): fast 65 öre/kWh t.o.m. 2026-11-30, därefter (spotpris × 1,25 + påslag) per kvart.
+// Pris (inkl. moms): t.o.m. 2026-11-30 rörligt avtal (spotpris + 6,925 rörliga kostnader + 6,0 fasta påslag, öre ex. moms, × 1,25),
+// därefter kvartspris (spotpris × 1,25 + påslag) per kvart. Siffrorna för det gamla avtalet kommer från oktoberfakturan.
+// Saknas spotpris för en tidig kvart (databasen har spotpris från 2026-11-01) används oktoberfakturans snitt, 61,8 öre.
 // Spotpriset i databasen är utan moms (elprisetjustnu.se), så moms läggs på här.
 // Påslag: 7,5 öre avtal − 3,75 öre rabatt (24 mån, t.o.m. 2028-11-30) + 0,1 öre elcertifikat, inkl. moms.
 // Månadsavgiften (49 kr, gratis första 3 mån) ingår inte.
@@ -8,8 +10,10 @@
 const { stockholmDate, addDays, stockholmMidnight } = require('./consumption');
 
 const QUARTER_MS = 15 * 60 * 1000;
-const FIXED_UNTIL = '2026-12-01'; // första datum med rörligt pris (Stockholm-datum)
-const FIXED_ORE = 65;
+const FIXED_UNTIL = '2026-12-01'; // första datum med kvartspris-avtalet (Stockholm-datum)
+const OLD_VAR_ORE = 6.925; // rörliga kostnader (elcertifikat, balansansvar, volympåslag, ursprungsgarantier, SVK), ex. moms
+const OLD_MARKUP_ORE = 6.0; // fasta påslag, ex. moms
+const OLD_FALLBACK_ORE = (36.503 + OLD_VAR_ORE + OLD_MARKUP_ORE) * 1.25; // oktoberfakturan: 61,8 öre inkl. moms, utan månadsavgift
 const VAT = 1.25;
 const DISCOUNT_UNTIL = '2028-12-01'; // första datum utan rabatt (Stockholm-datum)
 const ELCERT_ORE = 0.1;
@@ -21,8 +25,10 @@ const CACHE_MS = 60 * 1000;
 
 // Öre/kWh för en kvart, eller null om spotpris saknas när det behövs.
 function priceOre(ts, spot) {
-  if (stockholmDate(ts) < FIXED_UNTIL) return FIXED_ORE;
   const ore = spot.get(ts);
+  if (stockholmDate(ts) < FIXED_UNTIL) {
+    return ore === undefined || ore === null ? OLD_FALLBACK_ORE : (ore + OLD_VAR_ORE + OLD_MARKUP_ORE) * VAT;
+  }
   if (ore === undefined || ore === null) return null;
   const discount = stockholmDate(ts) < DISCOUNT_UNTIL ? DISCOUNT_ORE : 0;
   return ore * VAT + MARKUP_ORE + ELCERT_ORE - discount;
@@ -117,4 +123,4 @@ async function getCost(now = Date.now()) {
   return value;
 }
 
-module.exports = { getCost, priceOre, buildQuarters, aggregate, buildReport, FIXED_ORE, VAT, QUARTER_MS };
+module.exports = { getCost, priceOre, buildQuarters, aggregate, buildReport, OLD_FALLBACK_ORE, VAT, QUARTER_MS };
