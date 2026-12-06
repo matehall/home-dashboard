@@ -15,7 +15,7 @@ const OLD_VAR_ORE = 6.925; // rörliga kostnader (elcertifikat, balansansvar, vo
 const OLD_MARKUP_ORE = 6.0; // fasta påslag, ex. moms
 // Gamla avtalet debiterade månadens snittspotpris (SE2, ex. moms) för alla kvartar. Fakturerade månader anges här;
 // övriga månader räknas ur spotpriserna i databasen om de är fullständiga (minst 95 % av kvartarna).
-const OLD_MONTH_SPOT = { '2026-10': 36.503 }; // oktoberfakturan; elprisetjustnu.se ger 36,52, tabellen på skekraft.se 42,8 (stämmer inte med fakturan)
+const OLD_MONTH_SPOT = { '2026-10': 36.503, '2026-11': 53.61 }; // oktoberfakturan; elprisetjustnu.se ger 36,52, tabellen på skekraft.se 42,8 (stämmer inte med fakturan)
 const OLD_FALLBACK_ORE = (36.503 + OLD_VAR_ORE + OLD_MARKUP_ORE) * 1.25; // oktoberfakturan: 61,8 öre inkl. moms, utan månadsavgift
 const VAT = 1.25;
 const DISCOUNT_UNTIL = '2028-12-01'; // första datum utan rabatt (Stockholm-datum)
