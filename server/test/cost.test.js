@@ -84,3 +84,15 @@ test('spotpris får moms, rabatten upphör 2028-12-01', () => {
   assert.ok(Math.abs(priceOre(last, new Map([[last, 100]])) - 128.85) < 1e-9);
   assert.ok(Math.abs(priceOre(after, new Map([[after, 100]])) - 132.6) < 1e-9);
 });
+
+test('elnätsfakturan för oktober 2026 (1 535 kWh) stämmer: 1 201,88 kr inkl. moms', () => {
+  const start = stockholmMidnight('2026-10-01');
+  const quarters = (stockholmMidnight('2026-11-01') - start) / Q; // 31 dygn, 2 976 kvartar (en timme extra vid vintertid)
+  const kw = 1535 / (quarters / 4);
+  const rows = Array.from({ length: quarters }, (_, i) => ({ ts: start + i * Q, value: kw }));
+  const r = buildReport(buildQuarters([], rows, new Map()), stockholmMidnight('2026-11-01') - 1);
+  const p = r.month.hus.parts;
+  const elnat = p.overforing + p.skatt + (p.fast - 49); // elhandelns månadsavgift 49 kr ingår i fast
+  assert.ok(Math.abs(r.month.hus.kwh - 1535) < 0.01);
+  assert.ok(Math.abs(elnat - 1201.88) < 0.5, `elnät ${elnat}`);
+});
