@@ -1,5 +1,7 @@
 // Elkostnad för elbil och hus per dag, månad och år.
-// Pris (inkl. moms): fast 65 öre/kWh t.o.m. 2026-11-30, därefter (spotpris × 1,25 + påslag) per kvart.
+// Pris (inkl. moms): t.o.m. 2026-11-30 rörligt avtal (spotpris + 6,925 rörliga kostnader + 6,0 fasta påslag, öre ex. moms, × 1,25),
+// därefter kvartspris (spotpris × 1,25 + påslag) per kvart. Siffrorna för det gamla avtalet kommer från oktoberfakturan.
+// Gamla avtalet använder månadens snittspotpris, inte kvartspriset. Saknas månadssnittet används oktoberfakturans 61,8 öre.
 // Spotpriset i databasen är utan moms (elprisetjustnu.se), så moms läggs på här.
 // Påslag: 7,5 öre avtal − 3,75 öre rabatt (24 mån, t.o.m. 2028-11-30) + 0,1 öre elcertifikat, inkl. moms.
 // Månadsavgiften (49 kr, gratis första 3 mån) ingår inte.
@@ -8,8 +10,13 @@
 const { stockholmDate, addDays, stockholmMidnight } = require('./consumption');
 
 const QUARTER_MS = 15 * 60 * 1000;
-const FIXED_UNTIL = '2026-12-01'; // första datum med rörligt pris (Stockholm-datum)
-const FIXED_ORE = 65;
+const FIXED_UNTIL = '2026-12-01'; // första datum med kvartspris-avtalet (Stockholm-datum)
+const OLD_VAR_ORE = 6.925; // rörliga kostnader (elcertifikat, balansansvar, volympåslag, ursprungsgarantier, SVK), ex. moms
+const OLD_MARKUP_ORE = 6.0; // fasta påslag, ex. moms
+// Gamla avtalet debiterade månadens snittspotpris (SE2, ex. moms) för alla kvartar. Fakturerade månader anges här;
+// övriga månader räknas ur spotpriserna i databasen om de är fullständiga (minst 95 % av kvartarna).
+const OLD_MONTH_SPOT = { '2026-10': 36.503, '2026-11': 53.61 }; // oktoberfakturan; elprisetjustnu.se ger 36,52, tabellen på skekraft.se 42,8 (stämmer inte med fakturan)
+const OLD_FALLBACK_ORE = (36.503 + OLD_VAR_ORE + OLD_MARKUP_ORE) * 1.25; // oktoberfakturan: 61,8 öre inkl. moms, utan månadsavgift
 const VAT = 1.25;
 const DISCOUNT_UNTIL = '2028-12-01'; // första datum utan rabatt (Stockholm-datum)
 const ELCERT_ORE = 0.1;
@@ -19,10 +26,32 @@ const HOUSE_SENSOR = process.env.CONSUMPTION_SENSOR || 'hus_effekt';
 const EV_SENSOR = 'ev_effekt';
 const CACHE_MS = 60 * 1000;
 
+// Månadens snittspotpris (öre ex. moms) ur kvartspriser: Map 'YYYY-MM' → snitt, bara för nästan fullständiga månader.
+function monthlyAverages(spot) {
+  const acc = new Map();
+  for (const [ts, ore] of spot) {
+    const k = stockholmDate(ts).slice(0, 7);
+    const a = acc.get(k) || { sum: 0, n: 0 };
+    a.sum += ore; a.n += 1;
+    acc.set(k, a);
+  }
+  const out = new Map();
+  for (const [k, a] of acc) {
+    const [y, m] = k.split('-').map(Number);
+    if (a.n >= 0.95 * new Date(Date.UTC(y, m, 0)).getUTCDate() * 96) out.set(k, a.sum / a.n);
+  }
+  return out;
+}
+
 // Öre/kWh för en kvart, eller null om spotpris saknas när det behövs.
-function priceOre(ts, spot) {
-  if (stockholmDate(ts) < FIXED_UNTIL) return FIXED_ORE;
+// monthAvg: Map 'YYYY-MM' → månadssnitt (monthlyAverages(spot)); behövs bara för tiden före kvartspris-avtalet.
+function priceOre(ts, spot, monthAvg = monthlyAverages(spot)) {
   const ore = spot.get(ts);
+  if (stockholmDate(ts) < FIXED_UNTIL) {
+    const m = stockholmDate(ts).slice(0, 7);
+    const avg = OLD_MONTH_SPOT[m] ?? monthAvg.get(m);
+    return avg === undefined ? OLD_FALLBACK_ORE : (avg + OLD_VAR_ORE + OLD_MARKUP_ORE) * VAT;
+  }
   if (ore === undefined || ore === null) return null;
   const discount = stockholmDate(ts) < DISCOUNT_UNTIL ? DISCOUNT_ORE : 0;
   return ore * VAT + MARKUP_ORE + ELCERT_ORE - discount;
@@ -33,6 +62,7 @@ function priceOre(ts, spot) {
 function buildQuarters(evRows, houseRows, spot) {
   const ev = new Map(evRows.map((r) => [r.ts, r.value]));
   const house = new Map(houseRows.map((r) => [r.ts, r.value]));
+  const monthAvg = monthlyAverages(spot);
   const all = [...new Set([...ev.keys(), ...house.keys()])].sort((a, b) => a - b);
   return all.map((ts) => {
     const e = ev.get(ts);
@@ -41,7 +71,7 @@ function buildQuarters(evRows, houseRows, spot) {
       ts,
       bilKwh: e === undefined ? null : e * 0.25,
       husKwh: h === undefined ? null : Math.max(0, h - (e ?? 0)) * 0.25,
-      ore: priceOre(ts, spot),
+      ore: priceOre(ts, spot, monthAvg),
     };
   });
 }
@@ -117,4 +147,4 @@ async function getCost(now = Date.now()) {
   return value;
 }
 
-module.exports = { getCost, priceOre, buildQuarters, aggregate, buildReport, FIXED_ORE, VAT, QUARTER_MS };
+module.exports = { getCost, priceOre, buildQuarters, aggregate, buildReport, OLD_FALLBACK_ORE, VAT, QUARTER_MS };

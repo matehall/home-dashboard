@@ -5,11 +5,14 @@ const { stockholmMidnight } = require('../consumption');
 
 const Q = 15 * 60 * 1000;
 
-test('fast pris t.o.m. 2026-11-30, rörligt från 1/12 (Stockholm-datum)', () => {
+test('gamla avtalet (spotpris + påslag) t.o.m. 2026-11-30, kvartspris från 1/12 (Stockholm-datum)', () => {
   const lastFixed = Date.UTC(2026, 10, 30, 22, 45); // 23:45 lokal tid 30/11
   const firstVar = Date.UTC(2026, 10, 30, 23, 0);   // 00:00 lokal tid 1/12
   const spot = new Map([[firstVar, 100]]);
-  assert.strictEqual(priceOre(lastFixed, spot), 65);
+  const avg = new Map([['2026-11', 53.61]]);
+  assert.ok(Math.abs(priceOre(lastFixed, spot, avg) - (53.61 + 6.925 + 6) * 1.25) < 1e-9); // 83,16 öre: månadssnitt, inte kvartspris
+  assert.ok(Math.abs(priceOre(lastFixed - 40 * 24 * 3600 * 1000, spot, avg) - (36.503 + 12.925) * 1.25) < 1e-9); // oktoberfakturan
+  assert.ok(Math.abs(priceOre(Date.UTC(2026, 8, 15), spot, avg) - 61.785) < 1e-9); // okänd månad: reserv
   assert.ok(Math.abs(priceOre(firstVar, spot) - 128.85) < 1e-9); // 100 × 1,25 + 3,85
   assert.strictEqual(priceOre(firstVar + Q, spot), null); // spotpris saknas
 });
@@ -25,17 +28,18 @@ test('hus = hus - bil, minst 0, bil null utan mätvärde', () => {
   assert.strictEqual(c.bilKwh, null);
 });
 
-test('rapport: dagskostnad med fast pris', () => {
+test('rapport: dagskostnad med gamla avtalets spotpris', () => {
   const now = Date.UTC(2026, 10, 10, 12);
   const start = stockholmMidnight('2026-11-10');
   const rows = Array.from({ length: 4 }, (_, i) => ({ ts: start + i * Q, value: 4 })); // 4 kW i en timme = 4 kWh
-  const r = buildReport(buildQuarters([], rows, new Map()), now);
+  const spot = new Map(); // november är fakturerad (53,61 öre): (53,61 + 6,925 + 6) × 1,25 = 83,17 öre/kWh
+  const r = buildReport(buildQuarters([], rows, spot), now);
   assert.strictEqual(r.today.hus.kwh, 4);
-  assert.strictEqual(r.today.hus.kr, 2.6);
+  assert.strictEqual(r.today.hus.kr, 3.33);
   assert.strictEqual(r.today.bil, null);
   assert.strictEqual(r.days.length, 30);
   assert.strictEqual(r.months.length, 12);
-  assert.strictEqual(r.month.hus.kr, 2.6);
+  assert.strictEqual(r.month.hus.kr, 3.33);
 });
 
 test('DST-dygn har 92 respektive 100 kvartar', () => {
