@@ -22,7 +22,7 @@ rm -rf "$DATA"; mkdir -p "$DATA"; chmod 777 "$DATA"
 docker build -t "$IMAGE" .
 docker run --rm -v "$DATA:/app/server/data" "$IMAGE" node server/scripts/seed-preview.js
 docker run -d --name "$NAME" -p "$PORT:3000" -v "$DATA:/app/server/data" \
-  -e TUYA_MOCK=1 -e NEXBLUE_MOCK=1 -e ELECTRICITY_MOCK=1 -e ROBOROCK_MOCK=1 "$IMAGE" >/dev/null
+  -e TUYA_MOCK=1 -e NEXBLUE_MOCK=1 -e ELECTRICITY_AREA=SE2 -e ELECTRICITY_MOCK=1 -e ROBOROCK_MOCK=1 "$IMAGE" >/dev/null
 for _ in $(seq 1 30); do
   curl -sf "http://localhost:$PORT/api/version" >/dev/null && break
   sleep 1

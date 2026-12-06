@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { totalCost } from "../src/costTotal.js";
+import { totalCost, partsOf, sumOf, toggleGroup, PART_META, ALL_GROUPS } from "../src/costTotal.js";
 
-const pt = (key, bil, hus) => ({ key, bil: bil === null ? null : { kwh: bil, kr: bil }, hus: hus === null ? null : { kwh: hus, kr: hus }, incomplete: false });
+const side = (v) => (v === null ? null : { kwh: v, kr: v, parts: { energi: v } });
+const pt = (key, bil, hus) => ({ key, bil: side(bil), hus: side(hus), incomplete: false });
 
 const cost = {
   today: pt("2026-12-06", 0, 1),
@@ -41,3 +42,43 @@ test("månad utan data ger null, inte 0", () => {
 });
 
 test("saknat svar ger null", () => assert.equal(totalCost(null), null));
+
+const full = (kind, v) => ({ kwh: 1, kr: 6 * v, parts: { energi: v, paslag: v, manadsavgift: kind === "hus" ? v : 0, overforing: v, skatt: v, sakring: kind === "hus" ? v : 0 } });
+
+test("kostnadsdelar för bil och hus summeras per del", () => {
+  const p = partsOf({ key: "x", bil: full("bil", 1), hus: full("hus", 2) });
+  assert.deepEqual(p, { energi: 3, paslag: 3, manadsavgift: 2, overforing: 3, skatt: 3, sakring: 2 });
+  assert.equal(partsOf({ key: "x", bil: null, hus: null }), null);
+  assert.deepEqual(PART_META.map((m) => m.key), ["energi", "paslag", "manadsavgift", "overforing", "skatt", "sakring"]);
+});
+
+test("elhandel och elnät kan väljas var för sig", () => {
+  const point = { key: "x", bil: full("bil", 1), hus: full("hus", 2) };
+  assert.equal(sumOf(point), 3 + 3 + 2 + 3 + 3 + 2); // allt
+  assert.equal(sumOf(point, ["handel"]), 3 + 3 + 2); // energi + påslag + månadsavgift
+  assert.equal(sumOf(point, ["nat"]), 3 + 3 + 2); // överföring + skatt + säkring
+  assert.deepEqual(Object.keys(partsOf(point, ["nat"])), ["overforing", "skatt", "sakring"]);
+  assert.equal(sumOf(point, ["handel"], "bil"), 1 + 1 + 0);
+  assert.equal(sumOf({ key: "x", bil: null, hus: null }, ["nat"]), null);
+});
+
+test("toggleGroup växlar en grupp men låter minst en vara vald", () => {
+  assert.deepEqual(toggleGroup(ALL_GROUPS, "nat"), ["handel"]);
+  assert.deepEqual(toggleGroup(["handel"], "nat"), ["handel", "nat"]);
+  assert.deepEqual(toggleGroup(["handel"], "handel"), ["handel"]); // sista gruppen kan inte stängas av
+});
+
+test("totalCost följer valda grupper och ger månadens delar och en delpost per dag", () => {
+  const c = { ...cost, month: { key: "2026-12", bil: null, hus: full("hus", 2), incomplete: false }, today: { key: "2026-12-06", bil: null, hus: full("hus", 1), incomplete: false },
+    days: [{ key: "2026-12-05", bil: null, hus: full("hus", 1), incomplete: false }] };
+  const all = totalCost(c);
+  assert.equal(all.month, 12);
+  assert.equal(all.monthParts.energi, 2);
+  assert.equal(all.dayParts[0].parts.sakring, 1);
+  assert.equal(all.dayParts[0].total, 6);
+  const nat = totalCost(c, 6, ["nat"]);
+  assert.equal(nat.month, 6);
+  assert.equal(nat.today, 3);
+  assert.equal(nat.dayParts[0].total, 3);
+  assert.equal(nat.monthParts.energi, undefined);
+});

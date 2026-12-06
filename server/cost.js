@@ -4,7 +4,10 @@
 // Gamla avtalet använder månadens snittspotpris, inte kvartspriset. Saknas månadssnittet används oktoberfakturans 61,8 öre.
 // Spotpriset i databasen är utan moms (elprisetjustnu.se), så moms läggs på här.
 // Påslag: 7,5 öre avtal − 3,75 öre rabatt (24 mån, t.o.m. 2028-11-30) + 0,1 öre elcertifikat, inkl. moms.
-// Månadsavgiften (49 kr, gratis första 3 mån) ingår inte.
+// Elnät (Umeå Energi Elnät, 20 A, novemberfakturan 2026): överföringsavgift 18,1 öre/kWh, energiskatt 36 öre/kWh med avdrag −9,6 öre/kWh
+// (alla ex. moms) och säkringsavgift 3 276 kr/år ex. moms. Elhandelns månadsavgift 49 kr inkl. moms (gratis dec–feb under nya avtalet).
+// Fasta avgifter (säkring, månadsavgift) fördelas lika över dygnets kvartar och läggs på huset (inte bilen), bara för kvartar med husdata.
+// Elnätets tariff och skattesatsen kan ändras vid årsskiftet: uppdatera konstanterna nedan då.
 // Zen mäter hela huset inklusive laddaren, så huset räknas som hus_effekt − ev_effekt (minst 0).
 // Energi per kvart = medeleffekt (kW) × 0,25, samma metod som consumption.js.
 const { stockholmDate, addDays, stockholmMidnight } = require('./consumption');
@@ -16,12 +19,20 @@ const OLD_MARKUP_ORE = 6.0; // fasta påslag, ex. moms
 // Gamla avtalet debiterade månadens snittspotpris (SE2, ex. moms) för alla kvartar. Fakturerade månader anges här;
 // övriga månader räknas ur spotpriserna i databasen om de är fullständiga (minst 95 % av kvartarna).
 const OLD_MONTH_SPOT = { '2026-10': 36.503, '2026-11': 53.61 }; // oktoberfakturan; elprisetjustnu.se ger 36,52, tabellen på skekraft.se 42,8 (stämmer inte med fakturan)
-const OLD_FALLBACK_ORE = (36.503 + OLD_VAR_ORE + OLD_MARKUP_ORE) * 1.25; // oktoberfakturan: 61,8 öre inkl. moms, utan månadsavgift
+const OLD_FALLBACK_SPOT = 36.503; // oktoberfakturans snitt, används när månadssnittet saknas
 const VAT = 1.25;
 const DISCOUNT_UNTIL = '2028-12-01'; // första datum utan rabatt (Stockholm-datum)
 const ELCERT_ORE = 0.1;
 const MARKUP_ORE = 7.5;
 const DISCOUNT_ORE = 3.75;
+const TRANSFER_ORE = 18.1 * VAT; // överföringsavgift, öre/kWh inkl. moms
+const TAX_ORE = (36 - 9.6) * VAT; // energiskatt efter avdrag, öre/kWh inkl. moms
+const FUSE_KR_YEAR = 3276 * VAT; // säkringsavgift, kr/år inkl. moms (fakturan räknar dagar / 365)
+const RETAIL_FEE_KR = 49; // elhandelns månadsavgift inkl. moms
+const RETAIL_FEE_FREE_FROM = '2026-12-01'; // nya avtalet: gratis första 3 månaderna
+const RETAIL_FEE_PAID_FROM = '2027-03-01';
+// Elhandel: energi, paslag, manadsavgift. Elnät: overforing, skatt, sakring (energiskatten debiteras av nätbolaget).
+const PARTS = ['energi', 'paslag', 'manadsavgift', 'overforing', 'skatt', 'sakring'];
 const HOUSE_SENSOR = process.env.CONSUMPTION_SENSOR || 'hus_effekt';
 const EV_SENSOR = 'ev_effekt';
 const CACHE_MS = 60 * 1000;
@@ -43,22 +54,45 @@ function monthlyAverages(spot) {
   return out;
 }
 
-// Öre/kWh för en kvart, eller null om spotpris saknas när det behövs.
+// Elhandelspris för en kvart i öre/kWh inkl. moms, uppdelat: { energi (spot med moms), paslag }. null om spotpris saknas när det behövs.
 // monthAvg: Map 'YYYY-MM' → månadssnitt (monthlyAverages(spot)); behövs bara för tiden före kvartspris-avtalet.
-function priceOre(ts, spot, monthAvg = monthlyAverages(spot)) {
+function priceParts(ts, spot, monthAvg = monthlyAverages(spot)) {
   const ore = spot.get(ts);
   if (stockholmDate(ts) < FIXED_UNTIL) {
     const m = stockholmDate(ts).slice(0, 7);
-    const avg = OLD_MONTH_SPOT[m] ?? monthAvg.get(m);
-    return avg === undefined ? OLD_FALLBACK_ORE : (avg + OLD_VAR_ORE + OLD_MARKUP_ORE) * VAT;
+    const avg = OLD_MONTH_SPOT[m] ?? monthAvg.get(m) ?? OLD_FALLBACK_SPOT;
+    return { energi: avg * VAT, paslag: (OLD_VAR_ORE + OLD_MARKUP_ORE) * VAT };
   }
   if (ore === undefined || ore === null) return null;
   const discount = stockholmDate(ts) < DISCOUNT_UNTIL ? DISCOUNT_ORE : 0;
-  return ore * VAT + MARKUP_ORE + ELCERT_ORE - discount;
+  return { energi: ore * VAT, paslag: MARKUP_ORE + ELCERT_ORE - discount };
+}
+
+// Öre/kWh för elhandeln (energi + påslag), eller null om spotpris saknas när det behövs.
+function priceOre(ts, spot, monthAvg = monthlyAverages(spot)) {
+  const p = priceParts(ts, spot, monthAvg);
+  return p ? p.energi + p.paslag : null;
+}
+
+const daysInMonth = (date) => new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)), 0)).getUTCDate();
+
+// Fasta avgifter per dygn (kr inkl. moms): säkringsavgift (elnät) och elhandelns månadsavgift fördelad på månadens dagar.
+function dailyFixedKr(date) {
+  const feeFree = date >= RETAIL_FEE_FREE_FROM && date < RETAIL_FEE_PAID_FROM;
+  return { sakring: FUSE_KR_YEAR / 365, manadsavgift: feeFree ? 0 : RETAIL_FEE_KR / daysInMonth(date) };
+}
+
+// Fasta kostnader (kr) för en kvart: dygnets belopp delat på dygnets kvartar (92 och 100 vid sommar-/vintertid).
+function quarterFixedKr(ts) {
+  const date = stockholmDate(ts);
+  const quarters = (stockholmMidnight(addDays(date, 1)) - stockholmMidnight(date)) / QUARTER_MS;
+  const d = dailyFixedKr(date);
+  return { sakring: d.sakring / quarters, manadsavgift: d.manadsavgift / quarters };
 }
 
 // evRows/houseRows: [{ ts, value (kW) }] per kvart. spot: Map ts → öre/kWh.
-// Returnerar kvartar { ts, bilKwh, husKwh, ore } där bilKwh/husKwh är null om mätvärde saknas.
+// Returnerar kvartar { ts, bilKwh, husKwh, price: {energi, paslag}|null (öre/kWh), fastKr { sakring, manadsavgift } (kr, bara om husdata finns) }.
+// bilKwh/husKwh är null om mätvärde saknas.
 function buildQuarters(evRows, houseRows, spot) {
   const ev = new Map(evRows.map((r) => [r.ts, r.value]));
   const house = new Map(houseRows.map((r) => [r.ts, r.value]));
@@ -71,12 +105,15 @@ function buildQuarters(evRows, houseRows, spot) {
       ts,
       bilKwh: e === undefined ? null : e * 0.25,
       husKwh: h === undefined ? null : Math.max(0, h - (e ?? 0)) * 0.25,
-      ore: priceOre(ts, spot, monthAvg),
+      price: priceParts(ts, spot, monthAvg),
+      fastKr: h === undefined ? { sakring: 0, manadsavgift: 0 } : quarterFixedKr(ts),
     };
   });
 }
 
-// Summerar kvartar per nyckel. Ger { [key]: { bil: {kwh, kr}|null, hus: {...}|null, incomplete } }.
+// Summerar kvartar per nyckel. Ger { [key]: { bil: {kwh, kr, parts}|null, hus: {...}|null, incomplete } }.
+// parts = kr per kostnadsdel (energi, paslag, manadsavgift, overforing, skatt, sakring); kr är summan. Saknas spotpris för en kvart
+// utelämnas energi och påslag för den (och dagen flaggas incomplete), medan nät, skatt och fasta avgifter räknas.
 function aggregate(quarters, keyOf) {
   const out = new Map();
   for (const q of quarters) {
@@ -84,17 +121,20 @@ function aggregate(quarters, keyOf) {
     const slot = out.get(key) || { bil: null, hus: null, incomplete: false };
     for (const [kind, kwh] of [['bil', q.bilKwh], ['hus', q.husKwh]]) {
       if (kwh === null) continue;
-      slot[kind] = slot[kind] || { kwh: 0, kr: 0 };
-      slot[kind].kwh += kwh;
-      if (q.ore === null) slot.incomplete = true;
-      else slot[kind].kr += (kwh * q.ore) / 100;
+      const t = slot[kind] || (slot[kind] = { kwh: 0, kr: 0, parts: Object.fromEntries(PARTS.map((n) => [n, 0])) });
+      t.kwh += kwh;
+      const fixed = kind === 'hus' ? q.fastKr : { sakring: 0, manadsavgift: 0 };
+      const add = { overforing: (kwh * TRANSFER_ORE) / 100, skatt: (kwh * TAX_ORE) / 100, sakring: fixed.sakring, manadsavgift: fixed.manadsavgift };
+      if (q.price) { add.energi = (kwh * q.price.energi) / 100; add.paslag = (kwh * q.price.paslag) / 100; } else slot.incomplete = true;
+      for (const [n, v] of Object.entries(add)) { t.parts[n] += v; t.kr += v; }
     }
     out.set(key, slot);
   }
   return out;
 }
 
-const round = (p) => (p ? { kwh: Math.round(p.kwh * 1000) / 1000, kr: Math.round(p.kr * 100) / 100 } : null);
+const r2 = (v) => Math.round(v * 100) / 100;
+const round = (p) => (p ? { kwh: Math.round(p.kwh * 1000) / 1000, kr: r2(p.kr), parts: Object.fromEntries(PARTS.map((n) => [n, r2(p.parts[n])])) } : null);
 const point = (key, slot) => ({ key, bil: round(slot?.bil), hus: round(slot?.hus), incomplete: slot?.incomplete ?? false });
 
 function monthsBack(month, n) { // 'YYYY-MM' n månader bakåt
@@ -147,4 +187,4 @@ async function getCost(now = Date.now()) {
   return value;
 }
 
-module.exports = { getCost, priceOre, buildQuarters, aggregate, buildReport, OLD_FALLBACK_ORE, VAT, QUARTER_MS };
+module.exports = { getCost, priceOre, priceParts, dailyFixedKr, PARTS, buildQuarters, aggregate, buildReport, VAT, QUARTER_MS };

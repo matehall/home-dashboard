@@ -7,7 +7,7 @@ import { io } from "socket.io-client";
 import { LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import { angleToIndex } from "./clockMath.js";
 import { markExtremes, findExtremes } from "./extremes.js";
-import { totalCost } from "./costTotal.js";
+import { totalCost, selectedParts, toggleGroup, GROUPS, ALL_GROUPS } from "./costTotal.js";
 
 const API_BASE = "";
 const SOCKET_URL = typeof window !== "undefined" ? window.location.origin : "http://192.168.1.8:3000";
@@ -658,14 +658,113 @@ function AvgBars({ months, color }) {
   );
 }
 
-function TotalCostPanel({ cost }) {
+// Kostnaden per dag som staplar med ett segment per kostnadsdel (energi, påslag, nät, skatt, fasta avgifter).
+function DayPartsBars({ dayParts, metas, height = 130 }) {
+  const first = dayParts.findIndex((d) => d.parts);
+  const data = (first < 0 ? [] : dayParts.slice(first)).map((d) => ({
+    key: d.key, label: `${Number(d.key.slice(8))}/${Number(d.key.slice(5, 7))}`, total: d.total, ...(d.parts ?? {}),
+  }));
+  if (!data.length) return <span className="meta">Ingen data</span>;
+  return (
+    <ResponsiveContainer width="100%" height={height}>
+      <BarChart data={data} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
+        <XAxis dataKey="label" hide />
+        <YAxis hide domain={[0, "auto"]} />
+        <Tooltip
+          cursor={{ fill: "rgba(34, 211, 238, .08)" }}
+          content={({ active, payload }) => {
+            const d = active && payload?.[0]?.payload;
+            if (!d) return null;
+            return (
+              <div className="custom-tooltip">
+                <p>{d.label} · totalt {kr(d.total)}</p>
+                {metas.map((m) => <p key={m.key} style={{ color: m.color }}>{m.label}: {kr(d[m.key])}</p>)}
+              </div>
+            );
+          }}
+        />
+        {metas.map((m) => <Bar key={m.key} dataKey={m.key} stackId="kostnad" fill={m.color} isAnimationActive={false} />)}
+      </BarChart>
+    </ResponsiveContainer>
+  );
+}
+
+// Månadens kostnad som en stapel med segment per kostnadsdel, och en teckenförklaring med belopp och andel.
+function PartsBar({ parts, metas }) {
+  const total = metas.reduce((sum, m) => sum + (parts?.[m.key] ?? 0), 0);
+  if (!parts || total <= 0) return <span className="meta">Ingen data</span>;
+  return (
+    <>
+      <div className="split-bar" role="img" aria-label="Månadens kostnad per del">
+        {metas.map((m) => parts[m.key] > 0 && <i key={m.key} style={{ width: `${(parts[m.key] / total) * 100}%`, background: m.color }} />)}
+      </div>
+      <ul className="parts-legend">
+        {metas.map((m) => (
+          <li key={m.key}><i style={{ background: m.color }} />{m.label}<b>{kr(parts[m.key])}</b><span>{Math.round((parts[m.key] / total) * 100)} %</span></li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+// Valda grupper (elhandel/elnät) sparas i webbläsaren, så att kiosken behåller valet efter en omladdning.
+const COST_GROUPS_KEY = "costGroups";
+function useCostGroups() {
+  const [groups, setGroups] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(COST_GROUPS_KEY));
+      const valid = Array.isArray(saved) ? ALL_GROUPS.filter((g) => saved.includes(g)) : [];
+      return valid.length ? valid : ALL_GROUPS;
+    } catch { return ALL_GROUPS; }
+  });
+  const toggle = useCallback((key) => setGroups((prev) => {
+    const next = toggleGroup(prev, key);
+    try { localStorage.setItem(COST_GROUPS_KEY, JSON.stringify(next)); } catch { /* privat läge: valet gäller bara tills sidan laddas om */ }
+    return next;
+  }), []);
+  return [groups, toggle];
+}
+
+// Två knappar som slår av/på elhandel respektive elnät. Minst en är alltid på.
+function CostGroupToggle({ groups, onToggle }) {
+  return (
+    <div className="cost-toggle" role="group" aria-label="Visa kostnad för">
+      {GROUPS.map((g) => (
+        <button key={g.key} type="button" aria-pressed={groups.includes(g.key)} onClick={() => onToggle(g.key)}>{g.label}</button>
+      ))}
+    </div>
+  );
+}
+
+function TotalCostPanel({ cost, compact = false }) {
+  const [groups, toggle] = useCostGroups();
   if (!cost) return <div className="card cost-panel"><span className="meta">Laddar kostnad…</span></div>;
-  const t = totalCost(cost);
+  const t = totalCost(cost, 6, groups);
+  const metas = selectedParts(groups);
   const color = "#e879f9";
   const pct = t.bilShare === null ? null : Math.round(t.bilShare * 100);
+  const what = groups.length === ALL_GROUPS.length ? "inkl. moms, nät och skatt" : `bara ${GROUPS.filter((g) => groups.includes(g.key)).map((g) => g.label.toLowerCase()).join("")}, inkl. moms`;
+  const title = <span className="meta">Kostnad totalt, bil + hus, {what}{t.incomplete && " (spotpris saknas för vissa kvartar)"}</span>;
+  if (compact) {
+    const short = groups.length === ALL_GROUPS.length ? "" : ` · bara ${GROUPS.filter((g) => groups.includes(g.key)).map((g) => g.label.toLowerCase()).join("")}`;
+    return (
+      <div className="card cost-panel cost-total cost-total-compact" style={{ "--accent": color }}>
+        <span className="meta">Kostnad bil + hus{short}{t.incomplete && " (spotpris saknas)"}</span>
+        <CostGroupToggle groups={groups} onToggle={toggle} />
+        <div className="cost-nums">
+          <div><span className="meta">Idag</span><div className="elpris-now">{kr(t.today)}</div></div>
+          <div><span className="meta">Månaden</span><div className="elpris-now">{kr(t.month)}</div></div>
+          <div><span className="meta">Snitt/dag</span><div className="elpris-now">{kr(t.avgPerDay)}</div></div>
+        </div>
+        <div className="cost-total-chart"><DayPartsBars dayParts={t.dayParts} metas={metas} height="100%" /></div>
+        <div className="parts-dots">{metas.map((m) => <span key={m.key}><i style={{ background: m.color }} />{m.label}</span>)}</div>
+      </div>
+    );
+  }
   return (
     <div className="card cost-panel cost-total" style={{ "--accent": color }}>
-      <span className="meta">Kostnad totalt, bil + hus{t.incomplete && " (spotpris saknas för vissa kvartar)"}</span>
+      {title}
+      <CostGroupToggle groups={groups} onToggle={toggle} />
       <div className="cost-nums">
         <div><span className="meta">Idag</span><div className="elpris-now">{kr(t.today)}</div></div>
         <div><span className="meta">Månaden</span><div className="elpris-now">{kr(t.month)}</div></div>
@@ -678,19 +777,13 @@ function TotalCostPanel({ cost }) {
           <AvgBars months={t.months} color={color} />
         </div>
         <div className="cost-bars">
-          <h4 className="modal-h">Fördelning månaden</h4>
-          {pct === null ? <span className="meta">Ingen data</span> : (
-            <>
-              <div className="split-bar" role="img" aria-label={`Bil ${pct} procent, hus ${100 - pct} procent`}>
-                <i style={{ width: `${pct}%`, background: "var(--accent)" }} />
-                <i style={{ width: `${100 - pct}%`, background: "var(--ok)" }} />
-              </div>
-              <div className="clk-legend">
-                <span><i style={{ background: "var(--accent)" }} />Bil {pct} % · {kr(cost.month.bil?.kr ?? null)}</span>
-                <span><i style={{ background: "var(--ok)" }} />Hus {100 - pct} % · {kr(cost.month.hus?.kr ?? null)}</span>
-              </div>
-            </>
-          )}
+          <h4 className="modal-h">Per dag (30 d), per kostnadsdel</h4>
+          <DayPartsBars dayParts={t.dayParts} metas={metas} />
+        </div>
+        <div className="cost-bars">
+          <h4 className="modal-h">Månaden per kostnadsdel</h4>
+          <PartsBar parts={t.monthParts} metas={metas} />
+          {pct !== null && <span className="meta">Bil {pct} % · Hus {100 - pct} % av valda kostnader i månaden</span>}
         </div>
       </div>
     </div>
@@ -706,6 +799,7 @@ function CostRow({ only, compact = false }) {
     const id = setInterval(load, 60000);
     return () => { alive = false; clearInterval(id); };
   }, []);
+  if (only === "total") return <TotalCostPanel cost={cost} compact={compact} />;
   if (only) return <CostPanel kind={only} cost={cost} compact={compact} />;
   return (
     <div className="elpris-row">
@@ -1119,7 +1213,7 @@ function KitchenView({ electricity, connected, ev, latest }) {
         <ConsumptionPanel electricity={electricity} />
       </div>
       <div className="kitchen-bottom">
-        <CostRow only="hus" compact />
+        <CostRow only="total" compact />
         <KitchenEvPanel ev={ev} />
         <TempPanel latest={latest} />
       </div>
