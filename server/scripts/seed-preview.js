@@ -58,6 +58,17 @@ async function main() {
   }
   await new Promise((res, rej) => insert.finalize((e) => (e ? rej(e) : res())));
   await run('COMMIT');
+  // Påhittade spotpriser (SE2, öre/kWh ex. moms) per kvart för de senaste 60 dygnen, så att energi och påslag syns efter 2026-12-01.
+  await run('CREATE TABLE IF NOT EXISTS prices (area TEXT NOT NULL, ts_start INTEGER NOT NULL, ore_per_kwh REAL NOT NULL, PRIMARY KEY (area, ts_start))');
+  await run('BEGIN');
+  const priceInsert = db.prepare('INSERT OR REPLACE INTO prices (area, ts_start, ore_per_kwh) VALUES (?, ?, ?)');
+  for (let ts = end - 60 * 24 * 3600 * 1000; ts < end + 24 * 3600 * 1000; ts += QUARTER_MS) {
+    const hour = ((ts / 3600000) % 24 + 24) % 24;
+    const dayWave = 20 * Math.sin(((Math.floor(ts / 86400000) % 9) / 9) * 2 * Math.PI); // dyra och billiga dygn
+    priceInsert.run('SE2', ts, Math.max(1, 35 + dayWave + 25 * Math.sin(((hour - 6) / 24) * 2 * Math.PI) + rand() * 6));
+  }
+  await new Promise((res, rej) => priceInsert.finalize((e) => (e ? rej(e) : res())));
+  await run('COMMIT');
   // Påhittade kiosk-händelser (omstarter och nätavbrott) för omstartsloggen.
   await run(`CREATE TABLE IF NOT EXISTS device_events (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, kind TEXT NOT NULL, ts INTEGER NOT NULL,
     prev_end_ts INTEGER, wifi_errors INTEGER, duration_s INTEGER, note TEXT, UNIQUE (device, kind, ts))`);
