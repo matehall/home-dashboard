@@ -236,6 +236,14 @@ button, select { font: inherit; letter-spacing: .06em; }
 .cost-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 20px; }
 .cost-bars .modal-h { margin: 0 0 4px; }
 
+.cost-total { grid-column: 1 / -1; }
+.cost-total .cost-charts { grid-template-columns: minmax(220px, 2fr) minmax(200px, 1fr); }
+.avg-bars { width: 100%; max-height: 130px; display: block; }
+.avg-line { stroke-width: 1; stroke-dasharray: 4 3; opacity: .8; }
+.avg-month { font-family: var(--mono); font-size: 9px; fill: var(--muted); text-transform: uppercase; }
+.split-bar { display: flex; height: 18px; border-radius: 3px; overflow: hidden; margin: 8px 0; }
+.split-bar i { display: block; height: 100%; }
+
 /* Köksvy: 1280x800, ingen scroll */
 .kitchen { height: 100vh; overflow: hidden; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; cursor: none; }
 .kitchen-head { display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }

@@ -7,6 +7,7 @@ import { io } from "socket.io-client";
 import { LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import { angleToIndex } from "./clockMath.js";
 import { markExtremes, findExtremes } from "./extremes.js";
+import { totalCost } from "./costTotal.js";
 
 const API_BASE = "";
 const SOCKET_URL = typeof window !== "undefined" ? window.location.origin : "http://192.168.1.8:3000";
@@ -627,6 +628,75 @@ function CostPanel({ kind, cost, compact = false }) {
   );
 }
 
+// Total kostnad (bil + hus): idag, månaden, snitt per dag och prognos. Staplarna är snitt kr/dag per månad,
+// den pågående månaden är markerad och dess snitt går som streckad linje över de tidigare.
+const AV_W = 300, AV_H = 84, AV_TOP = 14;
+function AvgBars({ months, color }) {
+  const vals = months.map((m) => m.avg);
+  if (!vals.some((v) => v !== null)) return null;
+  const max = Math.max(...vals.map((v) => v ?? 0), 0.01);
+  const step = AV_W / months.length;
+  const w = step * 0.56;
+  const cur = months.find((m) => m.current);
+  const y = (v) => AV_TOP + AV_H - (v / max) * AV_H;
+  return (
+    <svg className="avg-bars" viewBox={`0 0 ${AV_W} ${AV_H + AV_TOP + 14}`} role="img" aria-label="Snitt kostnad per dag, per månad">
+      {months.map((m, i) => {
+        const x = i * step + (step - w) / 2;
+        const label = new Date(`${m.key}-01T12:00:00`).toLocaleDateString("sv-SE", { month: "short" }).replace(".", "");
+        return (
+          <g key={m.key}>
+            {m.avg !== null && <rect x={x} y={y(m.avg)} width={w} height={(m.avg / max) * AV_H} rx="2" fill={color} fillOpacity={m.current ? 1 : 0.5} className={m.current ? "fx day-now" : undefined} />}
+            {m.avg !== null && <text x={x + w / 2} y={y(m.avg) - 3} textAnchor="middle" className="cost-extreme" fill={m.current ? color : "var(--muted)"}>{m.avg.toFixed(1).replace(".", ",")}</text>}
+            <text x={x + w / 2} y={AV_TOP + AV_H + 11} textAnchor="middle" className="avg-month">{label}</text>
+          </g>
+        );
+      })}
+      {cur?.avg !== null && cur?.avg !== undefined && <line x1="0" x2={AV_W} y1={y(cur.avg)} y2={y(cur.avg)} className="avg-line" stroke={color} />}
+      <line x1="0" x2={AV_W} y1={AV_TOP + AV_H + 0.5} y2={AV_TOP + AV_H + 0.5} className="day-base" />
+    </svg>
+  );
+}
+
+function TotalCostPanel({ cost }) {
+  if (!cost) return <div className="card cost-panel"><span className="meta">Laddar kostnad…</span></div>;
+  const t = totalCost(cost);
+  const color = "#e879f9";
+  const pct = t.bilShare === null ? null : Math.round(t.bilShare * 100);
+  return (
+    <div className="card cost-panel cost-total" style={{ "--accent": color }}>
+      <span className="meta">Kostnad totalt, bil + hus{t.incomplete && " (spotpris saknas för vissa kvartar)"}</span>
+      <div className="cost-nums">
+        <div><span className="meta">Idag</span><div className="elpris-now">{kr(t.today)}</div></div>
+        <div><span className="meta">Månaden</span><div className="elpris-now">{kr(t.month)}</div></div>
+        <div><span className="meta">Snitt per dag</span><div className="elpris-now">{kr(t.avgPerDay)}</div></div>
+        <div><span className="meta">Prognos månaden</span><div className="elpris-now">{kr(t.forecast)}</div></div>
+      </div>
+      <div className="cost-charts">
+        <div className="cost-bars">
+          <h4 className="modal-h">Snitt kr/dag per månad</h4>
+          <AvgBars months={t.months} color={color} />
+        </div>
+        <div className="cost-bars">
+          <h4 className="modal-h">Fördelning månaden</h4>
+          {pct === null ? <span className="meta">Ingen data</span> : (
+            <>
+              <div className="split-bar" role="img" aria-label={`Bil ${pct} procent, hus ${100 - pct} procent`}>
+                <i style={{ width: `${pct}%`, background: "var(--accent)" }} />
+                <i style={{ width: `${100 - pct}%`, background: "var(--ok)" }} />
+              </div>
+              <div className="clk-legend">
+                <span><i style={{ background: "var(--accent)" }} />Bil {pct} % · {kr(cost.month.bil?.kr ?? null)}</span>
+                <span><i style={{ background: "var(--ok)" }} />Hus {100 - pct} % · {kr(cost.month.hus?.kr ?? null)}</span>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function CostRow({ only, compact = false }) {
   const [cost, setCost] = useState(null);
   useEffect(() => {
@@ -639,6 +709,7 @@ function CostRow({ only, compact = false }) {
   if (only) return <CostPanel kind={only} cost={cost} compact={compact} />;
   return (
     <div className="elpris-row">
+      <TotalCostPanel cost={cost} />
       <CostPanel kind="bil" cost={cost} />
       <CostPanel kind="hus" cost={cost} />
     </div>
