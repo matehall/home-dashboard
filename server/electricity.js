@@ -2,6 +2,7 @@
 // Utan ELECTRICITY_AREA körs ingenting; ELECTRICITY_MOCK=1 ger testpriser som aldrig sparas.
 // getCurrentPrice() är avsedd att användas av framtida prisstyrning: null betyder "okänt pris".
 const db = require('./db');
+const { withTimeout } = require('./withTimeout');
 
 const AREA = (process.env.ELECTRICITY_AREA || '').toUpperCase();
 const MOCK = process.env.ELECTRICITY_MOCK === '1';
@@ -11,10 +12,13 @@ const FAST_POLL_MS = 5 * 60 * 1000; // efter kl. 13 tills morgondagens priser ha
 const BASE_URL = 'https://www.elprisetjustnu.se/api/v1/prices';
 const QUARTER_MS = 15 * 60 * 1000;
 const KEEP_DAYS = 400;
+// Längsta tid för en hel hämtning. Utan gräns stannar pollningen för gott om något aldrig svarar.
+const POLL_TIMEOUT_MS = 2 * 60 * 1000;
 const TZ = 'Europe/Stockholm';
 
 let prices = new Map(); // ts_start (ms) -> öre/kWh
 let lastElectricity = null;
+let step = ''; // vad hämtningen håller på med, för felmeddelandet vid tidsgräns
 
 const area = () => (MOCK && !AREA ? 'SE2' : AREA);
 
@@ -92,10 +96,12 @@ async function pollOnce(io) {
   if (MOCK) {
     days.push(mockDay(today), mockDay(tomorrow));
   } else {
+    step = 'hämtar dagens priser';
     const todayRows = await fetchDay(today);
     if (!todayRows) throw new Error('dagens priser saknas');
     days.push(todayRows);
     let tomorrowRows = null;
+    step = 'hämtar morgondagens priser';
     try {
       tomorrowRows = await fetchDay(tomorrow);
     } catch (err) {
@@ -105,6 +111,7 @@ async function pollOnce(io) {
   }
   const rows = days.flat();
   for (const { ts, ore } of rows) prices.set(ts, ore);
+  step = 'sparar i databasen';
   if (!MOCK) await db.upsertPrices(area(), rows);
 
   lastElectricity = buildPayload(now);
@@ -129,7 +136,7 @@ function startElectricity(io) {
   const tick = async () => {
     let delay = POLL_MS;
     try {
-      const haveTomorrow = await pollOnce(io);
+      const haveTomorrow = await withTimeout(pollOnce(io), POLL_TIMEOUT_MS, () => `tidsgränsen nåddes medan den ${step}`);
       if (!haveTomorrow && stockholmHour(Date.now()) >= 13) delay = Math.min(delay, FAST_POLL_MS);
     } catch (err) {
       console.error('[elpris] poll failed:', err.message);
@@ -137,7 +144,9 @@ function startElectricity(io) {
     }
     setTimeout(tick, delay);
   };
-  init().catch((err) => console.error('[elpris] init failed:', err.message)).finally(tick);
+  withTimeout(init(), POLL_TIMEOUT_MS, 'tidsgränsen nåddes vid start')
+    .catch((err) => console.error('[elpris] init failed:', err.message))
+    .finally(tick);
 }
 
 function getLastElectricity() {

@@ -5,7 +5,8 @@ const fs = require('fs');
 const DATA_DIR = path.join(__dirname, 'data');
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR);
 
-const db = new sqlite3.Database(path.join(DATA_DIR, 'dashboard.db'));
+// DASHBOARD_DB används av testerna.
+const db = new sqlite3.Database(process.env.DASHBOARD_DB || path.join(DATA_DIR, 'dashboard.db'));
 
 db.serialize(() => {
   db.run('PRAGMA journal_mode = WAL');
@@ -19,7 +20,10 @@ db.serialize(() => {
       ts      INTEGER NOT NULL
     )
   `);
-  db.run('CREATE INDEX IF NOT EXISTS idx_sensor_ts ON readings (sensor, ts)');
+  // value ingår så att historikfrågorna besvaras ur indexet. Annars hämtas varje träff ur tabellen, och då läses
+  // nästan hela databasen från SD-kortet för en sensors historik.
+  db.run('CREATE INDEX IF NOT EXISTS idx_sensor_ts_value ON readings (sensor, ts, value)');
+  db.run('DROP INDEX IF EXISTS idx_sensor_ts');
   // Händelser från enheter utanför servern, t.ex. kiosk-Pi:ns omstarter. Samma (device, kind, ts) sparas bara en gång,
   // så att kiosken kan skicka om köade rapporter utan dubbletter.
   db.run(`
@@ -64,6 +68,13 @@ function all(sql, params = []) {
   });
 }
 
+const SENSORS_CTE = `
+  WITH RECURSIVE s(sensor) AS (
+    SELECT MIN(sensor) FROM readings
+    UNION ALL
+    SELECT (SELECT MIN(sensor) FROM readings WHERE sensor > s.sensor) FROM s WHERE s.sensor IS NOT NULL
+  )`;
+
 module.exports = {
   // Sparar en händelse; returnerar true om den var ny, false om den redan fanns.
   async insertDeviceEvent(e) {
@@ -84,21 +95,17 @@ module.exports = {
   },
 
   // Skriver bara rader som är nya eller har ändrat pris, för att skona SD-kortet.
+  // Flerradiga INSERT i stället för en egen transaktion, av samma skäl som i insertReadings.
   async upsertPrices(area, rows) {
-    await run('BEGIN');
-    try {
-      for (const { ts, ore } of rows) {
-        await run(
-          `INSERT INTO prices (area, ts_start, ore_per_kwh) VALUES (?, ?, ?)
-           ON CONFLICT (area, ts_start) DO UPDATE SET ore_per_kwh = excluded.ore_per_kwh
-           WHERE ore_per_kwh != excluded.ore_per_kwh`,
-          [area, ts, ore],
-        );
-      }
-      await run('COMMIT');
-    } catch (err) {
-      await run('ROLLBACK').catch(() => {});
-      throw err;
+    const CHUNK = 300; // 3 parametrar per rad, under SQLites gräns på 999 variabler
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const part = rows.slice(i, i + CHUNK);
+      await run(
+        `INSERT INTO prices (area, ts_start, ore_per_kwh) VALUES ${part.map(() => '(?, ?, ?)').join(', ')}
+         ON CONFLICT (area, ts_start) DO UPDATE SET ore_per_kwh = excluded.ore_per_kwh
+         WHERE ore_per_kwh != excluded.ore_per_kwh`,
+        part.flatMap(({ ts, ore }) => [area, ts, ore]),
+      );
     }
   },
 
@@ -153,19 +160,22 @@ module.exports = {
     return rows[0] && rows[0].ts !== null ? rows[0].ts : null;
   },
 
+  // Senaste värdet per sensor. SENSORS_CTE hoppar mellan sensorerna i indexet i stället för att gå igenom alla rader.
   getLatest() {
-    return all(`
+    return all(`${SENSORS_CTE}
       SELECT r.sensor, r.topic, r.value, r.unit, r.ts
-      FROM readings r
-      INNER JOIN (
-        SELECT sensor, MAX(ts) AS max_ts FROM readings GROUP BY sensor
-      ) m ON r.sensor = m.sensor AND r.ts = m.max_ts
+      FROM s
+      INNER JOIN readings r ON r.id = (SELECT id FROM readings WHERE sensor = s.sensor ORDER BY ts DESC LIMIT 1)
       ORDER BY r.sensor
     `);
   },
 
+  // Enheten tas från senaste raden.
   getSensors() {
-    return all('SELECT DISTINCT sensor, unit FROM readings ORDER BY sensor');
+    return all(`${SENSORS_CTE}
+      SELECT s.sensor, (SELECT unit FROM readings WHERE sensor = s.sensor ORDER BY ts DESC LIMIT 1) AS unit
+      FROM s WHERE s.sensor IS NOT NULL ORDER BY s.sensor
+    `);
   },
 
   getHistory(sensor, from, to, resolution, aggregation = 'avg') {
