@@ -261,7 +261,9 @@ button, select { font: inherit; letter-spacing: .06em; }
 .split-bar i { display: block; height: 100%; }
 
 /* Köksvy: 1280x800, ingen scroll */
-.kitchen { height: 100vh; overflow: hidden; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; cursor: none; }
+.kitchen { height: 100vh; overflow: hidden; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+/* Muspekaren göms när musen varit stilla, så att kiosken (utan mus) visar en ren skärm. */
+.kitchen.pointer-idle, .kitchen.pointer-idle * { cursor: none; }
 .kitchen-head { display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
 .kitchen-head h1 { font-family: var(--display); margin: 0; font-size: 1.1rem; letter-spacing: .1em; text-transform: uppercase; color: #fff; }
 .kitchen-dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
