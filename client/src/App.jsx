@@ -1189,7 +1189,31 @@ function RestartLog() {
 }
 
 // Köksskärmen (?view=kitchen, 1280x800 utan scroll): spotpris, husets förbrukning, och en rad med husets dagskostnad, laddning och temperaturer.
+const POINTER_IDLE_MS = 7000;
+
+// true tills musen rörs, och igen efter POINTER_IDLE_MS utan rörelse.
+function usePointerIdle() {
+  const [idle, setIdle] = useState(true);
+  useEffect(() => {
+    let id;
+    const wake = () => {
+      setIdle(false);
+      clearTimeout(id);
+      id = setTimeout(() => setIdle(true), POINTER_IDLE_MS);
+    };
+    window.addEventListener("pointermove", wake);
+    window.addEventListener("pointerdown", wake);
+    return () => {
+      clearTimeout(id);
+      window.removeEventListener("pointermove", wake);
+      window.removeEventListener("pointerdown", wake);
+    };
+  }, []);
+  return idle;
+}
+
 function KitchenView({ electricity, connected, ev, latest }) {
+  const pointerIdle = usePointerIdle();
   // Ingen tangentbord eller mus i köket: ladda om sidan själv när anslutningen varit nere en stund eller nätet kommer tillbaka.
   useEffect(() => {
     if (connected) return undefined;
@@ -1202,7 +1226,7 @@ function KitchenView({ electricity, connected, ev, latest }) {
     return () => window.removeEventListener("online", reload);
   }, []);
   return (
-    <div className="kitchen">
+    <div className={`kitchen${pointerIdle ? " pointer-idle" : ""}`}>
       <header className="kitchen-head">
         <h1 className="kitchen-title" onClick={() => window.location.reload()}>Hem</h1>
         <HeaderClock seconds={false} />
