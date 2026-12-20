@@ -4,7 +4,8 @@
 #     Chromiums felsida med dinosaurien kvar tills någon rör skärmen)
 #   - tom skärm: nätet är uppe men skärmen är enfärgad (vit sida efter en ominladdning mitt i ett Wi-Fi-haveri) i minst
 #     3 kontroller i rad: starta om webbläsaren, högst en gång per 10 min
-#   - 5 min utan gateway: slå av och på Wi-Fi  (kräver sudo-regeln från install.sh, annars hoppas steget över)
+#   - 5 min utan gateway: ladda om Wi-Fi-kortets drivrutin, en gång per avbrott. USB-kortet (rtl8192cu) kan låsa sig
+#     så att det inte ser några nät alls, och då räcker det att ladda om drivrutinen (kräver sudo-regeln från install.sh)
 #   - 15 min utan gateway: starta om Pi:n, högst en gång i timmen (så att en strömlös router inte ger omstartsloop)
 HERE="$(dirname "$0")"
 DASHBOARD="${DASHBOARD_URL:-http://192.168.1.8:3000}"
@@ -44,13 +45,17 @@ fi
 [ -f "$STATE/down-since" ] || echo "$now" > "$STATE/down-since"
 down=$(( now - $(cat "$STATE/down-since") ))
 
-if [ "$down" -ge 300 ] && [ ! -f "$STATE/wifi-reset-at" ] && sudo -n true 2>/dev/null; then
+DRIVER=rtl8192cu
+if [ "$down" -ge 300 ] && [ ! -f "$STATE/wifi-reset-at" ]; then
   echo "$now" > "$STATE/wifi-reset-at"
-  sh "$HERE/report-event.sh" wifi-reset "Wi-Fi av/på efter $(( down / 60 )) min utan nät"
-  sudo -n nmcli radio wifi off; sleep 3; sudo -n nmcli radio wifi on
+  # Utan sudo-regeln misslyckas första kommandot, och då rapporteras ingenting.
+  if sudo -n /usr/sbin/modprobe -r "$DRIVER" 2>/dev/null; then
+    sleep 3; sudo -n /usr/sbin/modprobe "$DRIVER"
+    sh "$HERE/report-event.sh" wifi-reset "laddade om Wi-Fi-drivrutinen efter $(( down / 60 )) min utan nät"
+  fi
 fi
 
-if [ "$down" -ge 900 ] && sudo -n true 2>/dev/null; then
+if [ "$down" -ge 900 ] && [ -f /etc/sudoers.d/kiosk-netwatch ]; then
   last=$(cat "$STATE/last-reboot" 2>/dev/null || echo 0)
   if [ $(( now - last )) -ge 3600 ]; then
     echo "$now" > "$STATE/last-reboot"
