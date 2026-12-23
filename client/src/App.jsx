@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { evLimitReason } from "./evLimit.js";
 import { fraction, litCount, arcTicks, gaugeMaxKw, TEMP_SCALES, stackPath } from "./gauge.js";
 import { trendOf, TREND_CFG } from "./trend.js";
+import { boilerStopped } from "./boilerStop.js";
 import { sootView, SOOT_SEGS } from "./soot.js";
 import { io } from "socket.io-client";
 import { LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
@@ -1030,8 +1031,10 @@ const TREND_ARROWS = { up: "▲", down: "▼", flat: "–" };
 
 // Trend per givare (upp/ner/stilla/null) ur de senaste minuternas historik. Se trend.js för metoden.
 // Hysterestillståndet (föregående trend) hålls i en ref så att färgen inte flackar mellan beräkningarna.
+// Samma historik för röken avgör också om pannan har stannat (stopped), se boilerStop.js.
 function useTrends(sensors) {
   const [trends, setTrends] = useState({});
+  const [stopped, setStopped] = useState(false);
   const prev = useRef({});
   useEffect(() => {
     let alive = true;
@@ -1044,8 +1047,9 @@ function useTrends(sensors) {
           const res = await fetch(`${API_BASE}/api/history?sensor=${encodeURIComponent(sensor)}&from=${now - cfg.baseFromMs - 60000}&to=${now}&resolution=raw`);
           const rows = ((await res.json()).raw ?? []).map((r) => ({ ts: r.ts, value: Number(r.value) }));
           next[sensor] = trendOf(rows, now, cfg, prev.current[sensor] ?? null);
+          if (sensor === "rok_temp" && alive) setStopped(boilerStopped(rows, now, next[sensor]));
         } catch {
-          next[sensor] = prev.current[sensor] ?? null; // nätfel: behåll senast kända trend
+          next[sensor] = prev.current[sensor] ?? null; // nätfel: behåll senast kända trend (och pannstopp)
         }
       }));
       if (!alive) return;
@@ -1056,7 +1060,7 @@ function useTrends(sensors) {
     const id = setInterval(load, TREND_REFRESH_MS);
     return () => { alive = false; clearInterval(id); };
   }, []);
-  return trends;
+  return { trends, stopped };
 }
 
 // Sotindikatorn räknas på servern en eller två gånger per dygn; klienten hämtar den vid start och sedan varje timme.
@@ -1081,7 +1085,7 @@ function useSoot() {
 const TEMP_SENSORS = KITCHEN_TEMPS.map(([sensor]) => sensor);
 
 function TempPanel({ latest }) {
-  const trends = useTrends(TEMP_SENSORS);
+  const { trends, stopped } = useTrends(TEMP_SENSORS);
   const sv = sootView(useSoot());
   return (
     <div className="card kitchen-temps">
@@ -1093,10 +1097,12 @@ function TempPanel({ latest }) {
         const sc = TEMP_SCALES[sensor];
         const lit = has ? litCount(fraction(raw, sc.min, sc.max), TEMP_SEGS) : 0;
         const trend = has ? trends[sensor] ?? null : null;
+        const alarm = has && sensor === "rok_temp" && stopped;
         return (
-          <div key={sensor} className={`temp-row trend-${has ? trend ?? "flat" : "off"}`}>
+          <div key={sensor} className={`temp-row trend-${has ? trend ?? "flat" : "off"}${alarm ? " temp-stopped" : ""}`}>
+            {alarm && <span className="fx temp-alarm" aria-hidden="true" />}
             <div className="temp-top">
-              <span className="temp-name">{name}</span>
+              <span className="temp-name">{name}{alarm && <b role="alert"> · Pannan står?</b>}</span>
               <span className="temp-val">
                 {trend && <i className="temp-arrow" aria-label={trend === "up" ? "stiger" : trend === "down" ? "sjunker" : "stilla"}>{TREND_ARROWS[trend]}</i>}
                 {has ? raw.toFixed(1).replace(".", ",") : "–"}<small> °C</small>
@@ -1104,7 +1110,7 @@ function TempPanel({ latest }) {
             </div>
             <div className="temp-bar" aria-hidden="true">
               {Array.from({ length: TEMP_SEGS }, (_, i) => <i key={i} className={i < lit ? "on" : undefined} />)}
-              {has && <span className="fx temp-sweep" />}
+              {has && !alarm && <span className="fx temp-sweep" />}
             </div>
           </div>
         );
