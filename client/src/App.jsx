@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { evLimitReason } from "./evLimit.js";
 import { fraction, litCount, arcTicks, gaugeMaxKw, TEMP_SCALES, stackPath } from "./gauge.js";
 import { trendOf, TREND_CFG } from "./trend.js";
+import { boilerStopped } from "./boilerStop.js";
 import { sootView, SOOT_SEGS } from "./soot.js";
+import { fitPanel, isTap, MAX_BAR_PX, MAX_IDLE_MS } from "./maximize.js";
 import { io } from "socket.io-client";
 import { LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import { angleToIndex } from "./clockMath.js";
@@ -291,12 +293,16 @@ function segmentPath(r1, a0, a1) {
 
 // Generell kvartsklocka: data = [{ ts, v (eller null), past }], colorOf(p) ger segmentfärg. Används för spotpris och förbrukning.
 // Visaren går att flytta genom att peka eller dra var som helst på klockan. Efter SELECT_RESET_MS utan rörelse går den tillbaka till nu.
+// I en liten panel i köksvyn (TapOpensContext) flyttar bara en dragning visaren, för ett tryck förstorar panelen.
 const SELECT_RESET_MS = 30000;
+const TapOpensContext = createContext(false);
 function QuarterClock({ data, now, colorOf, unit, digits = 1, label, extremes = false }) {
   const [selectedTs, setSelectedTs] = useState(null);
   const svgRef = useRef(null);
   const resetRef = useRef(null);
   const draggingRef = useRef(false);
+  const downRef = useRef(null);
+  const tapOpens = useContext(TapOpensContext);
   useEffect(() => () => clearTimeout(resetRef.current), []);
 
   const n = data.length;
@@ -340,9 +346,15 @@ function QuarterClock({ data, now, colorOf, unit, digits = 1, label, extremes = 
   const onDown = (e) => {
     e.currentTarget.setPointerCapture?.(e.pointerId);
     draggingRef.current = true;
+    downRef.current = tapOpens ? { x: e.clientX, y: e.clientY } : null;
+    if (!tapOpens) select(e.clientX, e.clientY);
+  };
+  const onMove = (e) => {
+    if (!draggingRef.current) return;
+    if (downRef.current && isTap(downRef.current, { x: e.clientX, y: e.clientY })) return;
+    downRef.current = null;
     select(e.clientX, e.clientY);
   };
-  const onMove = (e) => { if (draggingRef.current) select(e.clientX, e.clientY); };
   const onUp = () => { draggingRef.current = false; };
 
   const ex = extremes ? findExtremes(data.map((p) => p.v)) : null;
@@ -1030,8 +1042,10 @@ const TREND_ARROWS = { up: "▲", down: "▼", flat: "–" };
 
 // Trend per givare (upp/ner/stilla/null) ur de senaste minuternas historik. Se trend.js för metoden.
 // Hysterestillståndet (föregående trend) hålls i en ref så att färgen inte flackar mellan beräkningarna.
+// Samma historik för röken avgör också om pannan har stannat (stopped), se boilerStop.js.
 function useTrends(sensors) {
   const [trends, setTrends] = useState({});
+  const [stopped, setStopped] = useState(false);
   const prev = useRef({});
   useEffect(() => {
     let alive = true;
@@ -1044,8 +1058,9 @@ function useTrends(sensors) {
           const res = await fetch(`${API_BASE}/api/history?sensor=${encodeURIComponent(sensor)}&from=${now - cfg.baseFromMs - 60000}&to=${now}&resolution=raw`);
           const rows = ((await res.json()).raw ?? []).map((r) => ({ ts: r.ts, value: Number(r.value) }));
           next[sensor] = trendOf(rows, now, cfg, prev.current[sensor] ?? null);
+          if (sensor === "rok_temp" && alive) setStopped(boilerStopped(rows, now, next[sensor]));
         } catch {
-          next[sensor] = prev.current[sensor] ?? null; // nätfel: behåll senast kända trend
+          next[sensor] = prev.current[sensor] ?? null; // nätfel: behåll senast kända trend (och pannstopp)
         }
       }));
       if (!alive) return;
@@ -1056,7 +1071,7 @@ function useTrends(sensors) {
     const id = setInterval(load, TREND_REFRESH_MS);
     return () => { alive = false; clearInterval(id); };
   }, []);
-  return trends;
+  return { trends, stopped };
 }
 
 // Sotindikatorn räknas på servern en eller två gånger per dygn; klienten hämtar den vid start och sedan varje timme.
@@ -1081,7 +1096,7 @@ function useSoot() {
 const TEMP_SENSORS = KITCHEN_TEMPS.map(([sensor]) => sensor);
 
 function TempPanel({ latest }) {
-  const trends = useTrends(TEMP_SENSORS);
+  const { trends, stopped } = useTrends(TEMP_SENSORS);
   const sv = sootView(useSoot());
   return (
     <div className="card kitchen-temps">
@@ -1093,10 +1108,12 @@ function TempPanel({ latest }) {
         const sc = TEMP_SCALES[sensor];
         const lit = has ? litCount(fraction(raw, sc.min, sc.max), TEMP_SEGS) : 0;
         const trend = has ? trends[sensor] ?? null : null;
+        const alarm = has && sensor === "rok_temp" && stopped;
         return (
-          <div key={sensor} className={`temp-row trend-${has ? trend ?? "flat" : "off"}`}>
+          <div key={sensor} className={`temp-row trend-${has ? trend ?? "flat" : "off"}${alarm ? " temp-stopped" : ""}`}>
+            {alarm && <span className="fx temp-alarm" aria-hidden="true" />}
             <div className="temp-top">
-              <span className="temp-name">{name}</span>
+              <span className="temp-name">{name}{alarm && <b role="alert"> · Pannan står?</b>}</span>
               <span className="temp-val">
                 {trend && <i className="temp-arrow" aria-label={trend === "up" ? "stiger" : trend === "down" ? "sjunker" : "stilla"}>{TREND_ARROWS[trend]}</i>}
                 {has ? raw.toFixed(1).replace(".", ",") : "–"}<small> °C</small>
@@ -1104,7 +1121,7 @@ function TempPanel({ latest }) {
             </div>
             <div className="temp-bar" aria-hidden="true">
               {Array.from({ length: TEMP_SEGS }, (_, i) => <i key={i} className={i < lit ? "on" : undefined} />)}
-              {has && <span className="fx temp-sweep" />}
+              {has && !alarm && <span className="fx temp-sweep" />}
             </div>
           </div>
         );
@@ -1212,8 +1229,69 @@ function usePointerIdle() {
   return idle;
 }
 
+// Ram runt en panel i köksvyn: ett tryck förstorar den till hela skärmen. Samma panel skalas upp (inget monteras om),
+// så val och hämtad data följer med. Stängs med raden överst, Escape eller efter MAX_IDLE_MS utan tryck.
+// Knappar i panelen gör sitt vanliga jobb och förstorar inte; en dragning på klockan gör det inte heller.
+function MaxPanel({ id, name, openId, setOpenId, children }) {
+  const slotRef = useRef(null);
+  const downRef = useRef(null);
+  const [fit, setFit] = useState(null);
+  const open = openId === id;
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = () => setOpenId(null);
+    let timer = setTimeout(close, MAX_IDLE_MS);
+    const touched = (e) => {
+      if (e.type === "pointermove" && e.buttons === 0) return; // en mus som bara ligger där räknas inte
+      clearTimeout(timer);
+      timer = setTimeout(close, MAX_IDLE_MS);
+    };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    window.addEventListener("pointerdown", touched);
+    window.addEventListener("pointermove", touched);
+    window.addEventListener("pointerup", touched);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close); // måtten gäller inte längre
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointerdown", touched);
+      window.removeEventListener("pointermove", touched);
+      window.removeEventListener("pointerup", touched);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+    };
+  }, [open, setOpenId]);
+
+  const onDown = (e) => { downRef.current = { x: e.clientX, y: e.clientY }; };
+  const onClick = (e) => {
+    if (open || e.target.closest("button")) return;
+    if (downRef.current && !isTap(downRef.current, { x: e.clientX, y: e.clientY })) return;
+    const { width, height } = slotRef.current.getBoundingClientRect();
+    setFit(fitPanel(width, height, window.innerWidth, window.innerHeight - MAX_BAR_PX));
+    setOpenId(id);
+  };
+  const style = open && fit
+    ? { top: MAX_BAR_PX, width: fit.width, height: fit.height, transform: `scale(${fit.scale})` }
+    : undefined;
+  return (
+    <div ref={slotRef} className={`max-slot${open ? " open" : ""}`} onPointerDownCapture={onDown} onClick={onClick}>
+      {open && (
+        <button type="button" className="max-close" style={{ height: MAX_BAR_PX }} aria-label={`Stäng ${name}`} onClick={() => setOpenId(null)}>
+          <span>{name}</span><b>Stäng ✕</b>
+        </button>
+      )}
+      <div className="max-body" style={style}>
+        <TapOpensContext.Provider value={!open}>{children}</TapOpensContext.Provider>
+      </div>
+    </div>
+  );
+}
+
 function KitchenView({ electricity, connected, ev, latest }) {
   const pointerIdle = usePointerIdle();
+  const [openId, setOpenId] = useState(null);
+  const max = { openId, setOpenId };
   // Ingen tangentbord eller mus i köket: ladda om sidan själv när anslutningen varit nere en stund eller nätet kommer tillbaka.
   useEffect(() => {
     if (connected) return undefined;
@@ -1226,20 +1304,20 @@ function KitchenView({ electricity, connected, ev, latest }) {
     return () => window.removeEventListener("online", reload);
   }, []);
   return (
-    <div className={`kitchen${pointerIdle ? " pointer-idle" : ""}`}>
+    <div className={`kitchen${pointerIdle ? " pointer-idle" : ""}${openId ? " has-open" : ""}`}>
       <header className="kitchen-head">
         <h1 className="kitchen-title" onClick={() => window.location.reload()}>Hem</h1>
         <HeaderClock seconds={false} />
         <span className={`kitchen-dot ${connected ? "up" : "down"}`} title={connected ? "Ansluten" : "Frånkopplad"} />
       </header>
       <div className="kitchen-main">
-        <ElectricityPanel electricity={electricity} />
-        <ConsumptionPanel electricity={electricity} />
+        <MaxPanel id="elpris" name="Elpris" {...max}><ElectricityPanel electricity={electricity} /></MaxPanel>
+        <MaxPanel id="forbrukning" name="Förbrukning" {...max}><ConsumptionPanel electricity={electricity} /></MaxPanel>
       </div>
       <div className="kitchen-bottom">
-        <CostRow only="total" compact />
-        <KitchenEvPanel ev={ev} />
-        <TempPanel latest={latest} />
+        <MaxPanel id="kostnad" name="Kostnad" {...max}><CostRow only="total" compact /></MaxPanel>
+        <MaxPanel id="laddning" name="Laddning" {...max}><KitchenEvPanel ev={ev} /></MaxPanel>
+        <MaxPanel id="temperaturer" name="Temperaturer" {...max}><TempPanel latest={latest} /></MaxPanel>
       </div>
     </div>
   );

@@ -279,7 +279,17 @@ button, select { font: inherit; letter-spacing: .06em; }
 .kitchen .elpris-stats { font-size: .75rem; gap: 2px 14px; }
 .kitchen .cost-panel { flex: 1 1 auto; min-height: 0; }
 .kitchen-bottom { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; flex: 1 1 auto; min-height: 0; }
-.kitchen-bottom > .card { overflow: hidden; }
+.kitchen-bottom .card { overflow: hidden; }
+
+/* Tryck på en panel förstorar den till hela skärmen (MaxPanel i App.jsx). Platsen i rutnätet ligger kvar tom under tiden,
+   och övriga paneler göms så att deras animationer inte kostar något på Pi:n. */
+.max-slot { min-width: 0; min-height: 0; display: grid; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.max-body { min-width: 0; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.kitchen.has-open .kitchen-head, .kitchen.has-open .max-slot:not(.open) { visibility: hidden; }
+.max-slot.open { cursor: auto; }
+.max-slot.open .max-body { position: fixed; left: 0; z-index: 20; transform-origin: 0 0; background: var(--bg); }
+.kitchen .max-close { position: fixed; inset: 0 0 auto 0; z-index: 21; width: 100%; max-width: none; display: flex; align-items: center; justify-content: space-between; padding: 0 24px; border: 0; border-bottom: 1px solid var(--line-strong); border-radius: 0; background: var(--panel); color: #fff; font-family: var(--display); font-size: 1.4rem; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; }
+.max-close b { color: var(--accent); }
 .kitchen .cost-panel .cost-charts { grid-template-columns: 1fr; }
 .kitchen-ev, .kitchen-temps { display: flex; flex-direction: column; gap: 6px; margin-top: 0; }
 
@@ -327,6 +337,12 @@ button, select { font: inherit; letter-spacing: .06em; }
 .temp-bar i.on { background: var(--tc); }
 .temp-sweep { position: absolute; top: 0; bottom: 0; left: 0; width: 18%; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent); transform: translateX(-120%); }
 
+/* Pannstopp: hela rökraden pulserar rött (lagret .temp-alarm ligger bakom texten) */
+.temp-stopped { --tc: var(--bad); position: relative; }
+.temp-stopped > .temp-top, .temp-stopped > .temp-bar { position: relative; }
+.temp-stopped .temp-name b { color: #fff; }
+.temp-alarm { position: absolute; inset: -4px -8px; background: var(--bad); opacity: .75; border-radius: 4px; }
+
 /* Sotindikator: en tunn rad under temperaturerna, ett segment per °C över ren panna, färgat efter zon (ok, snart dags, sota) */
 .soot-row { --tc: var(--accent); }
 .soot-row .temp-top { gap: 8px; }
@@ -347,6 +363,8 @@ button, select { font: inherit; letter-spacing: .06em; }
 @keyframes gauge-spin { to { transform: rotate(360deg); } }
 @keyframes temp-sweep { 0%, 70% { transform: translateX(-120%); } 100% { transform: translateX(660%); } }
 @keyframes day-now { 50% { opacity: .45; } }
+@keyframes temp-alarm { 50% { opacity: .1; } }
+.fx.temp-alarm { animation: temp-alarm 1.6s steps(4, end) infinite; }
 .fx.gauge-spin { transform-box: fill-box; transform-origin: center; animation: gauge-spin 24s steps(48, end) infinite; }
 .fx.temp-sweep { animation: temp-sweep 5s steps(20, end) infinite; }
 .fx.day-now { animation: day-now 2.4s steps(1, end) infinite; }
