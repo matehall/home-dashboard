@@ -279,7 +279,17 @@ button, select { font: inherit; letter-spacing: .06em; }
 .kitchen .elpris-stats { font-size: .75rem; gap: 2px 14px; }
 .kitchen .cost-panel { flex: 1 1 auto; min-height: 0; }
 .kitchen-bottom { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; flex: 1 1 auto; min-height: 0; }
-.kitchen-bottom > .card { overflow: hidden; }
+.kitchen-bottom .card { overflow: hidden; }
+
+/* Tryck på en panel förstorar den till hela skärmen (MaxPanel i App.jsx). Platsen i rutnätet ligger kvar tom under tiden,
+   och övriga paneler göms så att deras animationer inte kostar något på Pi:n. */
+.max-slot { min-width: 0; min-height: 0; display: grid; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.max-body { min-width: 0; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.kitchen.has-open .kitchen-head, .kitchen.has-open .max-slot:not(.open) { visibility: hidden; }
+.max-slot.open { cursor: auto; }
+.max-slot.open .max-body { position: fixed; left: 0; z-index: 20; transform-origin: 0 0; background: var(--bg); }
+.kitchen .max-close { position: fixed; inset: 0 0 auto 0; z-index: 21; width: 100%; max-width: none; display: flex; align-items: center; justify-content: space-between; padding: 0 24px; border: 0; border-bottom: 1px solid var(--line-strong); border-radius: 0; background: var(--panel); color: #fff; font-family: var(--display); font-size: 1.4rem; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; }
+.max-close b { color: var(--accent); }
 .kitchen .cost-panel .cost-charts { grid-template-columns: 1fr; }
 .kitchen-ev, .kitchen-temps { display: flex; flex-direction: column; gap: 6px; margin-top: 0; }
 

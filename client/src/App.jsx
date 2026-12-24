@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { evLimitReason } from "./evLimit.js";
 import { fraction, litCount, arcTicks, gaugeMaxKw, TEMP_SCALES, stackPath } from "./gauge.js";
 import { trendOf, TREND_CFG } from "./trend.js";
 import { boilerStopped } from "./boilerStop.js";
 import { sootView, SOOT_SEGS } from "./soot.js";
+import { fitPanel, isTap, MAX_BAR_PX, MAX_IDLE_MS } from "./maximize.js";
 import { io } from "socket.io-client";
 import { LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import { angleToIndex } from "./clockMath.js";
@@ -292,12 +293,16 @@ function segmentPath(r1, a0, a1) {
 
 // Generell kvartsklocka: data = [{ ts, v (eller null), past }], colorOf(p) ger segmentfärg. Används för spotpris och förbrukning.
 // Visaren går att flytta genom att peka eller dra var som helst på klockan. Efter SELECT_RESET_MS utan rörelse går den tillbaka till nu.
+// I en liten panel i köksvyn (TapOpensContext) flyttar bara en dragning visaren, för ett tryck förstorar panelen.
 const SELECT_RESET_MS = 30000;
+const TapOpensContext = createContext(false);
 function QuarterClock({ data, now, colorOf, unit, digits = 1, label, extremes = false }) {
   const [selectedTs, setSelectedTs] = useState(null);
   const svgRef = useRef(null);
   const resetRef = useRef(null);
   const draggingRef = useRef(false);
+  const downRef = useRef(null);
+  const tapOpens = useContext(TapOpensContext);
   useEffect(() => () => clearTimeout(resetRef.current), []);
 
   const n = data.length;
@@ -341,9 +346,15 @@ function QuarterClock({ data, now, colorOf, unit, digits = 1, label, extremes = 
   const onDown = (e) => {
     e.currentTarget.setPointerCapture?.(e.pointerId);
     draggingRef.current = true;
+    downRef.current = tapOpens ? { x: e.clientX, y: e.clientY } : null;
+    if (!tapOpens) select(e.clientX, e.clientY);
+  };
+  const onMove = (e) => {
+    if (!draggingRef.current) return;
+    if (downRef.current && isTap(downRef.current, { x: e.clientX, y: e.clientY })) return;
+    downRef.current = null;
     select(e.clientX, e.clientY);
   };
-  const onMove = (e) => { if (draggingRef.current) select(e.clientX, e.clientY); };
   const onUp = () => { draggingRef.current = false; };
 
   const ex = extremes ? findExtremes(data.map((p) => p.v)) : null;
@@ -1218,8 +1229,69 @@ function usePointerIdle() {
   return idle;
 }
 
+// Ram runt en panel i köksvyn: ett tryck förstorar den till hela skärmen. Samma panel skalas upp (inget monteras om),
+// så val och hämtad data följer med. Stängs med raden överst, Escape eller efter MAX_IDLE_MS utan tryck.
+// Knappar i panelen gör sitt vanliga jobb och förstorar inte; en dragning på klockan gör det inte heller.
+function MaxPanel({ id, name, openId, setOpenId, children }) {
+  const slotRef = useRef(null);
+  const downRef = useRef(null);
+  const [fit, setFit] = useState(null);
+  const open = openId === id;
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = () => setOpenId(null);
+    let timer = setTimeout(close, MAX_IDLE_MS);
+    const touched = (e) => {
+      if (e.type === "pointermove" && e.buttons === 0) return; // en mus som bara ligger där räknas inte
+      clearTimeout(timer);
+      timer = setTimeout(close, MAX_IDLE_MS);
+    };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    window.addEventListener("pointerdown", touched);
+    window.addEventListener("pointermove", touched);
+    window.addEventListener("pointerup", touched);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close); // måtten gäller inte längre
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointerdown", touched);
+      window.removeEventListener("pointermove", touched);
+      window.removeEventListener("pointerup", touched);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+    };
+  }, [open, setOpenId]);
+
+  const onDown = (e) => { downRef.current = { x: e.clientX, y: e.clientY }; };
+  const onClick = (e) => {
+    if (open || e.target.closest("button")) return;
+    if (downRef.current && !isTap(downRef.current, { x: e.clientX, y: e.clientY })) return;
+    const { width, height } = slotRef.current.getBoundingClientRect();
+    setFit(fitPanel(width, height, window.innerWidth, window.innerHeight - MAX_BAR_PX));
+    setOpenId(id);
+  };
+  const style = open && fit
+    ? { top: MAX_BAR_PX, width: fit.width, height: fit.height, transform: `scale(${fit.scale})` }
+    : undefined;
+  return (
+    <div ref={slotRef} className={`max-slot${open ? " open" : ""}`} onPointerDownCapture={onDown} onClick={onClick}>
+      {open && (
+        <button type="button" className="max-close" style={{ height: MAX_BAR_PX }} aria-label={`Stäng ${name}`} onClick={() => setOpenId(null)}>
+          <span>{name}</span><b>Stäng ✕</b>
+        </button>
+      )}
+      <div className="max-body" style={style}>
+        <TapOpensContext.Provider value={!open}>{children}</TapOpensContext.Provider>
+      </div>
+    </div>
+  );
+}
+
 function KitchenView({ electricity, connected, ev, latest }) {
   const pointerIdle = usePointerIdle();
+  const [openId, setOpenId] = useState(null);
+  const max = { openId, setOpenId };
   // Ingen tangentbord eller mus i köket: ladda om sidan själv när anslutningen varit nere en stund eller nätet kommer tillbaka.
   useEffect(() => {
     if (connected) return undefined;
@@ -1232,20 +1304,20 @@ function KitchenView({ electricity, connected, ev, latest }) {
     return () => window.removeEventListener("online", reload);
   }, []);
   return (
-    <div className={`kitchen${pointerIdle ? " pointer-idle" : ""}`}>
+    <div className={`kitchen${pointerIdle ? " pointer-idle" : ""}${openId ? " has-open" : ""}`}>
       <header className="kitchen-head">
         <h1 className="kitchen-title" onClick={() => window.location.reload()}>Hem</h1>
         <HeaderClock seconds={false} />
         <span className={`kitchen-dot ${connected ? "up" : "down"}`} title={connected ? "Ansluten" : "Frånkopplad"} />
       </header>
       <div className="kitchen-main">
-        <ElectricityPanel electricity={electricity} />
-        <ConsumptionPanel electricity={electricity} />
+        <MaxPanel id="elpris" name="Elpris" {...max}><ElectricityPanel electricity={electricity} /></MaxPanel>
+        <MaxPanel id="forbrukning" name="Förbrukning" {...max}><ConsumptionPanel electricity={electricity} /></MaxPanel>
       </div>
       <div className="kitchen-bottom">
-        <CostRow only="total" compact />
-        <KitchenEvPanel ev={ev} />
-        <TempPanel latest={latest} />
+        <MaxPanel id="kostnad" name="Kostnad" {...max}><CostRow only="total" compact /></MaxPanel>
+        <MaxPanel id="laddning" name="Laddning" {...max}><KitchenEvPanel ev={ev} /></MaxPanel>
+        <MaxPanel id="temperaturer" name="Temperaturer" {...max}><TempPanel latest={latest} /></MaxPanel>
       </div>
     </div>
   );
